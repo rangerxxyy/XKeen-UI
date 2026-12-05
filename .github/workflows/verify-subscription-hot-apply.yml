@@ -1,0 +1,89 @@
+name: Verify subscription hot apply
+on:
+  push:
+    branches:
+      - test/xray-subs-hot-apply-7803cd6
+permissions:
+  contents: read
+jobs:
+  cli-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch pinned Xray release
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o /tmp/xray.zip
+          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  /tmp/xray.zip' | sha256sum -c
+          mkdir -p /tmp/xray-fixture
+          unzip -q /tmp/xray.zip -d /tmp/xray-fixture
+      - name: Exercise actual HandlerService add/remove without restarting
+        run: |
+          set -euo pipefail
+          cd /tmp/xray-fixture
+          cat > config.json <<'EOF'
+          {"log":{"loglevel":"warning"},"api":{"tag":"subscription-api","listen":"127.0.0.1:10085","services":["HandlerService"]},"outbounds":[{"tag":"primary","protocol":"freedom","settings":{}}]}
+          EOF
+          ./xray run -test -c config.json
+          ./xray run -c config.json > core.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat core.log' EXIT
+          for i in $(seq 1 30); do
+            if ./xray api lso --server=127.0.0.1:10085 > before.json 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          cat > delta.json <<'EOF'
+          {"outbounds":[{"tag":"-failed","protocol":"freedom","settings":{}},{"tag":"node-two","protocol":"freedom","settings":{}}]}
+          EOF
+          ./xray api ado --server=127.0.0.1:10085 "$PWD/delta.json"
+          ./xray api lso --server=127.0.0.1:10085 > added.json
+          kill -0 "$pid"
+          cat > delta.json <<'EOF'
+          {"outbounds":[{"tag":"-failed"},{"tag":"node-two"}]}
+          EOF
+          ./xray api rmo --server=127.0.0.1:10085 "$PWD/delta.json"
+          ./xray api lso --server=127.0.0.1:10085 > removed.json
+          kill -0 "$pid"
+          python3 - <<'PY'
+          import json
+          def tags(path):
+              return {o["tag"] for o in json.load(open(path))["outbounds"]}
+          before=tags("before.json")
+          assert "primary" in before
+          assert tags("added.json")==before|{"-failed","node-two"}
+          assert tags("removed.json")==before
+          print("PASS: real Xray HandlerService added and removed both tags; primary and PID preserved")
+          PY
+  arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 7803cd6724e50f07241e3e47fade1c81d82b6abf
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Build frontend
+        working-directory: frontend
+        run: bun install --frozen-lockfile && bun run build
+      - name: Install build tools
+        run: |
+          rustup toolchain install stable --profile minimal -c rust-src
+          cargo install cross --git https://github.com/cross-rs/cross --locked
+      - name: Prepare embedded assets
+        working-directory: backend
+        run: |
+          cp -r ../frontend/dist ./dist
+          cp ../frontend/src/lib/generator.js ./generator.js
+          sed -i 's|../../frontend/src/lib/generator.js|../generator.js|' src/xray_subscription_generator.rs
+          sed -i 's|\.\./frontend/dist|./dist|' src/frontend_embedder.rs
+      - name: Compile ARM64 binary
+        working-directory: backend
+        run: |
+          cross +stable build --locked --profile router --target aarch64-unknown-linux-musl
+          stat -c '%s bytes' target/aarch64-unknown-linux-musl/router/xkeen-ui
+      - name: Run targeted Rust tests
+        working-directory: backend
+        run: |
+          cross +stable test --locked --profile router --target aarch64-unknown-linux-musl runtime_diff_handles_initial_addition_deletion_and_update
+          cross +stable test --locked --profile router --target aarch64-unknown-linux-musl hot_apply_
+          cross +stable test --locked --profile router --target aarch64-unknown-linux-musl unavailable_api_uses_restart_without_polling_api_future

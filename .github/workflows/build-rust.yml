@@ -161,8 +161,10 @@ jobs:
             harness_flags=(-Z unstable-options --force-run-in-process)
           fi
           cross +${{ matrix.toolchain }} test "${cargo_test_flags[@]}" --release --no-run --target "$TARGET" --message-format=json > test-build.jsonl
-          executable=$(jq -er 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "xkeen-ui" and .executable != null) | .executable' test-build.jsonl)
+          executable=$(jq -eRr 'fromjson? | select(.reason == "compiler-artifact" and .profile.test and .target.name == "xkeen-ui" and .executable != null) | .executable' test-build.jsonl)
           test_binary="target/$TARGET/release/deps/${executable##*/}"
+          file "$test_binary"
+          test -x "$test_binary"
           fixture=$(mktemp -d)
           curl --fail --location --retry 3 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o "$fixture/xray.zip"
           echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum -c

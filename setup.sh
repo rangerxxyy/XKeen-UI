@@ -27,7 +27,7 @@ ACTION=""
 
 for argument in "$@"; do
   case "$argument" in
-    --force-prerelease) PRERELEASE=force ;;
+    beta|--force-prerelease) PRERELEASE=force ;;
     --allow-prerelease) PRERELEASE=allow ;;
     install|update|uninstall) ACTION=$argument ;;
   esac

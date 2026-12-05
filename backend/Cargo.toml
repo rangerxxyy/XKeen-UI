@@ -9,6 +9,7 @@ axum = { version = "0.8", features = ["ws"] }
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 colored = "3"
+cookie_store = { version = "0.22.1", default-features = false }
 dns-lookup = "4"
 flate2 = "1.1"
 futures-util = "0.3"
@@ -32,7 +33,6 @@ reqwest = { version = "0.12", default-features = false, features = [
   "rustls-tls",
   "stream",
   "blocking",
-  "cookies",
 ] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -92,4 +92,9 @@ opt-level = "s"
 opt-level = "z"
 
 [profile.router.package.rquickjs-sys]
+opt-level = "z"
+
+# Experimental size profile; keep the regular router profile for comparison.
+[profile.router-min]
+inherits = "router"
 opt-level = "z"

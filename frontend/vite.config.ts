@@ -2,11 +2,15 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import { defineConfig } from 'vite'
-import { compression } from 'vite-plugin-compression2'
+import { compression, defineAlgorithm } from 'vite-plugin-compression2'
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), compression({ exclude: /index.html$/, deleteOriginalAssets: true, algorithms: ['gzip'] })],
+    plugins: [
+      react(),
+      tailwindcss(),
+      compression({ exclude: /index.html$/, deleteOriginalAssets: true, algorithms: [defineAlgorithm('gzip', { level: 9 })] }),
+    ],
     resolve: {
       alias: { '@': path.resolve(__dirname, './src') },
     },

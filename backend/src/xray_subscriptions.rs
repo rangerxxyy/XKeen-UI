@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
-use reqwest::cookie::Jar;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
+use cookie_store::{CookieStore, RawCookie};
+use reqwest::header::{COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION, SET_COOKIE};
 use reqwest::{RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -247,7 +246,7 @@ fn add_origin_headers(request: RequestBuilder, initial: &Url, url: &Url, headers
 }
 
 async fn download(url: Url, headers: HeaderMap, validators: Validators) -> Result<Downloaded, FetchError> {
-    download_with_client(url, headers, validators, async |host, port, cookies| {
+    download_with_client(url, headers, validators, async |host, port| {
         let addresses: Vec<_> = tokio::net::lookup_host((host, port))
             .await
             .map_err(|_| error(&format!("Не удалось разрешить домен {host}")))?
@@ -255,7 +254,7 @@ async fn download(url: Url, headers: HeaderMap, validators: Validators) -> Resul
         if addresses.is_empty() || addresses.iter().any(|addr| !public_address(addr.ip())) {
             return Err(error("Адрес подписки должен быть публичным"));
         }
-        subscription_client(cookies)
+        subscription_client()
             .resolve_to_addrs(host, &addresses)
             .build()
             .map_err(|_| error("Не удалось создать запрос"))
@@ -263,20 +262,60 @@ async fn download(url: Url, headers: HeaderMap, validators: Validators) -> Resul
     .await
 }
 
-fn subscription_client(cookies: Arc<Jar>) -> reqwest::ClientBuilder {
+fn subscription_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
         .user_agent(DEFAULT_USER_AGENT)
-        .cookie_provider(cookies)
         .redirect(reqwest::redirect::Policy::none())
+}
+
+// Redirects are already handled explicitly. Reuse cookie_store's RFC 6265
+// matching without reqwest's general-purpose cookie middleware.
+fn session_cookie_header(cookies: &CookieStore, url: &Url) -> Option<HeaderValue> {
+    let mut value = String::new();
+    for (name, cookie) in cookies.get_request_values(url) {
+        if !value.is_empty() {
+            value.push_str("; ");
+        }
+        value.push_str(name);
+        value.push('=');
+        value.push_str(cookie);
+    }
+    if value.is_empty() {
+        return None;
+    }
+    HeaderValue::from_bytes(value.as_bytes()).ok()
+}
+
+fn remember_response_cookies(cookies: &mut CookieStore, headers: &HeaderMap, url: &Url) {
+    let parsed = headers.get_all(SET_COOKIE).iter().filter_map(|value| {
+        let text = std::str::from_utf8(value.as_bytes()).ok()?;
+        RawCookie::parse(text).ok().map(RawCookie::into_owned)
+    });
+    cookies.store_response_cookies(parsed, url);
+}
+
+fn add_session_cookies(
+    request: RequestBuilder, initial: &Url, url: &Url, headers: &HeaderMap, cookies: &CookieStore,
+) -> RequestBuilder {
+    let request = add_origin_headers(request, initial, url, headers);
+    // As with reqwest's Jar, an explicit Cookie header takes precedence.
+    if initial.origin() == url.origin() && headers.contains_key(COOKIE) {
+        return request;
+    }
+    if let Some(value) = session_cookie_header(cookies, url) {
+        request.header(COOKIE, value)
+    } else {
+        request
+    }
 }
 
 async fn download_with_client(
     mut url: Url, headers: HeaderMap, validators: Validators,
-    mut client_for: impl AsyncFnMut(&str, u16, Arc<Jar>) -> Result<reqwest::Client, FetchError>,
+    mut client_for: impl AsyncFnMut(&str, u16) -> Result<reqwest::Client, FetchError>,
 ) -> Result<Downloaded, FetchError> {
     let initial = url.clone();
-    let cookies = Arc::new(Jar::default());
+    let mut cookies = CookieStore::default();
     for _ in 0..=4 {
         let host = match url.domain() {
             Some(host) if !host.is_empty() => host,
@@ -285,11 +324,11 @@ async fn download_with_client(
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
             return Err(error("Нужен HTTPS URL без логина и пароля"));
         }
-        let client = client_for(host, url.port_or_known_default().unwrap_or(443), cookies.clone()).await?;
+        let client = client_for(host, url.port_or_known_default().unwrap_or(443)).await?;
         let resource = format!("{:x}", md5::compute(url.as_str()));
         let conditional =
             resource == validators.resource && (validators.etag.is_some() || validators.last_modified.is_some());
-        let request = || {
+        let request = |cookies: &CookieStore| {
             let mut request = client.get(url.clone()).header("accept-encoding", "gzip");
             if conditional {
                 if let Some(etag) = &validators.etag {
@@ -299,14 +338,16 @@ async fn download_with_client(
                     request = request.header("if-modified-since", last_modified);
                 }
             }
-            add_origin_headers(request, &initial, &url, &headers)
+            add_session_cookies(request, &initial, &url, &headers, cookies)
         };
         let request_error = |_| error(&format!("Не удалось загрузить подписку с {host}"));
-        let mut response = request().send().await.map_err(request_error)?;
+        let mut response = request(&cookies).send().await.map_err(request_error)?;
+        remember_response_cookies(&mut cookies, response.headers(), &url);
         if matches!(response.status().as_u16(), 502..=504) {
             drop(response);
             tokio::time::sleep(Duration::from_millis(450)).await;
-            response = request().send().await.map_err(request_error)?;
+            response = request(&cookies).send().await.map_err(request_error)?;
+            remember_response_cookies(&mut cookies, response.headers(), &url);
         }
         if response.status() == StatusCode::NOT_MODIFIED {
             if !conditional {
@@ -613,6 +654,7 @@ mod tests {
     #[ignore = "requires a temporary TLS certificate for provider.example and other.example"]
     async fn cross_origin_https_redirect_strips_custom_headers() {
         use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+        use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use tokio_rustls::TlsAcceptor;
@@ -660,8 +702,8 @@ mod tests {
                 .unwrap();
         let fetched = tokio::time::timeout(
             Duration::from_secs(5),
-            download_with_client(url, headers, Validators::default(), async |host, _, cookies| {
-                subscription_client(cookies)
+            download_with_client(url, headers, Validators::default(), async |host, _| {
+                subscription_client()
                     .add_root_certificate(root.clone())
                     .resolve(host, address)
                     .build()
@@ -673,6 +715,33 @@ mod tests {
         .unwrap();
         server.await.unwrap();
         assert_eq!(fetched.content.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn session_cookies_keep_domain_path_expiry_and_manual_header_precedence() {
+        let origin = Url::parse("https://provider.example/sub/start").unwrap();
+        let same_path = origin.join("/sub/next").unwrap();
+        let other_path = origin.join("/other").unwrap();
+        let other_host = Url::parse("https://other.example/sub/next").unwrap();
+        let insecure = Url::parse("http://provider.example/sub/next").unwrap();
+        let mut cookies = CookieStore::default();
+        let mut response = HeaderMap::new();
+        response.append(SET_COOKIE, HeaderValue::from_static("session=fixture; Path=/sub; Secure"));
+        response.append(SET_COOKIE, HeaderValue::from_static("expired=1; Max-Age=0; Path=/"));
+        remember_response_cookies(&mut cookies, &response, &origin);
+        assert_eq!(session_cookie_header(&cookies, &same_path).unwrap(), "session=fixture");
+        assert!(session_cookie_header(&cookies, &other_path).is_none());
+        assert!(session_cookie_header(&cookies, &other_host).is_none());
+        assert!(session_cookie_header(&cookies, &insecure).is_none());
+
+        let client = reqwest::Client::new();
+        let headers = parse_request_headers("Cookie: manual=fixture").unwrap();
+        let request = add_session_cookies(client.get(same_path.clone()), &origin, &same_path, &headers, &cookies)
+            .build().unwrap();
+        assert_eq!(request.headers()[COOKIE], "manual=fixture");
+        let request = add_session_cookies(client.get(other_host.clone()), &origin, &other_host, &headers, &cookies)
+            .build().unwrap();
+        assert!(!request.headers().contains_key(COOKIE));
     }
 
     #[test]

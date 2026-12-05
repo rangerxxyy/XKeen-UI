@@ -83,13 +83,3 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
-
-[profile.router]
-inherits = "release"
-opt-level = "s"
-
-[profile.router.package.xkeen-ui]
-opt-level = "z"
-
-[profile.router.package.rquickjs-sys]
-opt-level = "z"

@@ -105,20 +105,58 @@ jobs:
             mipsel-*) musl_target=mipsel-linux-muslsf ;;
             mips-*) musl_target=mips-linux-muslsf ;;
           esac
-          cat >> Cross.toml <<EOF
-          [target.$RUST_TARGET]
-          pre-build = ["apt-get update && apt-get install -y --no-install-recommends clang libclang-dev"]
-          [target.$RUST_TARGET.env]
-          passthrough = ["BINDGEN_EXTRA_CLANG_ARGS=--sysroot=/usr/local/$musl_target -isystem /usr/local/$musl_target/include"]
-          EOF
+          echo "BINDGEN_EXTRA_CLANG_ARGS=--sysroot=/usr/local/$musl_target -isystem /usr/local/$musl_target/include" >> "$GITHUB_ENV"
 
       - name: Build binary
         working-directory: backend
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
-          cross +${{ matrix.toolchain }} build --profile router --target ${{ matrix.target }}
-          cp target/${{ matrix.target }}/router/xkeen-ui ../xkeen-ui-${{ matrix.name }}
+          cross +${{ matrix.toolchain }} build --release --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/xkeen-ui ../xkeen-ui-${{ matrix.name }}
+
+      - name: Verify static ELF and QEMU startup
+        if: github.ref_name == 'release/xray-subs-beta2-test'
+        env:
+          BINARY: xkeen-ui-${{ matrix.name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          file "$BINARY"
+          readelf -hW "$BINARY" | tee elf-header.txt
+          readelf -lW "$BINARY" | tee elf-program.txt
+          readelf -dW "$BINARY" | tee elf-dynamic.txt
+          case "$TARGET" in
+            aarch64-*) machine=AArch64; endian=little; class=ELF64; emulator=qemu-aarch64 ;;
+            mipsel-*) machine=MIPS; endian=little; class=ELF32; emulator=qemu-mipsel ;;
+            mips-*) machine=MIPS; endian=big; class=ELF32; emulator=qemu-mips ;;
+            *) exit 1 ;;
+          esac
+          grep -Eq "Machine:.*$machine" elf-header.txt
+          grep -Eq "Data:.*$endian endian" elf-header.txt
+          grep -Eq "Class:.*$class" elf-header.txt
+          if grep -Eq '\bINTERP\b' elf-program.txt || grep -Fq '(NEEDED)' elf-dynamic.txt; then exit 1; fi
+          timeout 30 "$emulator" "./$BINARY" --help
+          wc -c "$BINARY"
+          sha256sum "$BINARY"
+
+      - name: Run Xray subscription tests under QEMU
+        if: github.ref_name == 'release/xray-subs-beta2-test'
+        working-directory: backend
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          cross +${{ matrix.toolchain }} test --release --no-run --target "$TARGET"
+          case "$TARGET" in
+            aarch64-*) emulator=qemu-aarch64 ;;
+            mipsel-*) emulator=qemu-mipsel ;;
+            mips-*) emulator=qemu-mips ;;
+          esac
+          mapfile -t tests < <(find "target/$TARGET/release/deps" -maxdepth 1 -type f -executable -name 'xkeen_ui-*')
+          test "${#tests[@]}" -eq 1
+          timeout 240 "$emulator" "${tests[0]}" --test-threads=1 xray_subscription_generator::tests xray_subscription_nodes::tests xray_subscription_transaction::tests dispatches_due_subscriptions_without_frontend subscription_api_accepts_only_abstract_endpoint
 
       - uses: actions/upload-artifact@v7
         with:
@@ -126,6 +164,7 @@ jobs:
           path: xkeen-ui-${{ matrix.name }}
 
   release:
+    if: github.ref_name != 'release/xray-subs-beta2-test'
     runs-on: ubuntu-latest
     needs: build
     permissions:

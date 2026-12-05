@@ -162,7 +162,20 @@ jobs:
           fi
           cross +${{ matrix.toolchain }} test "${cargo_test_flags[@]}" --release --no-run --target "$TARGET" --message-format=json > test-build.jsonl
           executable=$(jq -eRr 'fromjson? | select(.reason == "compiler-artifact" and .profile.test and .target.name == "xkeen-ui" and .executable != null) | .executable' test-build.jsonl)
-          test_binary="target/$TARGET/release/deps/${executable##*/}"
+          printf 'Cargo test executable: %s\n' "$executable"
+          test_binary="$executable"
+          if [[ "$executable" == /target/* ]]; then
+            test_binary="$PWD/target/${executable#/target/}"
+          fi
+          if [[ ! -x "$test_binary" ]]; then
+            mapfile -t matches < <(find target -type f -executable -name "${executable##*/}")
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              printf 'Cannot resolve Cargo test executable on the runner\n' >&2
+              find target -type f -name 'xkeen_ui-*' -printf '%p\n' | cut -c1-240 | tail -25
+              exit 1
+            fi
+            test_binary="${matches[0]}"
+          fi
           file "$test_binary"
           test -x "$test_binary"
           fixture=$(mktemp -d)

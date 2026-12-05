@@ -1397,6 +1397,25 @@ mod tests {
         assert_eq!(result.unwrap_err(), SUBSCRIPTION_BUSY);
     }
 
+    #[tokio::test]
+    #[ignore = "requires an isolated Xray HandlerService fixture"]
+    async fn applies_outbounds_over_real_abstract_socket() {
+        let baseline = runtime_outbound_tags().await.unwrap();
+        assert!(baseline.contains("primary"));
+        let nodes = [
+            json!({"tag":"-failed","protocol":"freedom","settings":{}}),
+            json!({"tag":"node-two","protocol":"freedom","settings":{}}),
+        ];
+        let temporary = std::env::temp_dir().join(format!("xkeen-api-{}.json", std::process::id()));
+        update_runtime_outbounds(&[], &nodes, &temporary).await.unwrap();
+        let mut expected = baseline.clone();
+        expected.extend(["-failed".to_owned(), "node-two".to_owned()]);
+        assert_eq!(runtime_outbound_tags().await.unwrap(), expected);
+        update_runtime_outbounds(&nodes, &[], &temporary).await.unwrap();
+        assert_eq!(runtime_outbound_tags().await.unwrap(), baseline);
+        assert!(!temporary.exists());
+    }
+
     #[test]
     fn subscription_api_accepts_only_abstract_endpoint() {
         let config = |listen: &str, service: &str| ConfigReq {

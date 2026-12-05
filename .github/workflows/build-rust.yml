@@ -148,15 +148,34 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags }}
           TARGET: ${{ matrix.target }}
         run: |
-          cross +${{ matrix.toolchain }} test --release --no-run --target "$TARGET"
+          cross +${{ matrix.toolchain }} test --release --no-run --target "$TARGET" --message-format=json > test-build.jsonl
           case "$TARGET" in
             aarch64-*) emulator=qemu-aarch64 ;;
             mipsel-*) emulator=qemu-mipsel ;;
             mips-*) emulator=qemu-mips ;;
           esac
-          mapfile -t tests < <(find "target/$TARGET/release/deps" -maxdepth 1 -type f -executable -name 'xkeen_ui-*')
-          test "${#tests[@]}" -eq 1
-          timeout 240 "$emulator" "${tests[0]}" --test-threads=1 xray_subscription_generator::tests xray_subscription_nodes::tests xray_subscription_transaction::tests dispatches_due_subscriptions_without_frontend subscription_api_accepts_only_abstract_endpoint
+          test_binary=$(jq -er 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "xkeen-ui" and .executable != null) | .executable' test-build.jsonl)
+          timeout 240 "$emulator" "$test_binary" --test-threads=1 xray_subscription_generator::tests xray_subscription_nodes::tests xray_subscription_transaction::tests dispatches_due_subscriptions_without_frontend subscription_api_accepts_only_abstract_endpoint successful_hot_apply_never_restarts_and_failure_falls_back_once unavailable_api_uses_restart_without_polling_api_future
+
+          fixture=$(mktemp -d)
+          curl --fail --location --retry 3 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip' -o "$fixture/xray.zip"
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  $fixture/xray.zip" | sha256sum -c
+          unzip -q "$fixture/xray.zip" -d "$fixture"
+          export PATH="$fixture:$PATH"
+          cat > "$fixture/config.json" <<'EOF'
+          {"log":{"loglevel":"warning"},"api":{"tag":"subscription-api","listen":"@xkeen-ui-subscriptions-api","services":["HandlerService"]},"outbounds":[{"tag":"primary","protocol":"freedom","settings":{}}]}
+          EOF
+          xray run -test -c "$fixture/config.json"
+          xray run -c "$fixture/config.json" > "$fixture/core.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat "$fixture/core.log"' EXIT
+          for i in $(seq 1 30); do
+            if timeout 1 xray api lso --server=unix-abstract:xkeen-ui-subscriptions-api >/dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          grep -F "@xkeen-ui-subscriptions-api" /proc/net/unix
+          timeout 90 "$emulator" "$test_binary" --ignored --exact xray_managed_subscriptions::tests::applies_outbounds_over_real_abstract_socket
+          kill -0 "$pid"
 
       - uses: actions/upload-artifact@v7
         with:

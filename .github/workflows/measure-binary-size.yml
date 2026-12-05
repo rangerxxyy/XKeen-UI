@@ -1,0 +1,149 @@
+name: Compare stripped binary sizes (no release)
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - perf/xray-subs-size-0bd45cd
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [base, current, experiment]
+        arch: [arm64, mips32, mips32le]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.source == 'base' && 'f15f6fde9b4bcf78475b10f638edd1533727bfee' || matrix.source == 'current' && '8c21f231f20dff50c3d025e60a191338e23c5fec' || '792ec5dd4a57bd0e2f774290b6872c68e0d58067' }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Configure target
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          case "$ARCH" in
+            arm64) target=aarch64-unknown-linux-musl; toolchain=stable; flags="" ;;
+            mips32) target=mips-unknown-linux-musl; toolchain=nightly; musl=mips-linux-muslsf; flags="-C target-feature=+crt-static -L /usr/local/$musl/lib -L /usr/local/lib/gcc/$musl/9.2.0" ;;
+            mips32le) target=mipsel-unknown-linux-musl; toolchain=nightly; musl=mipsel-linux-muslsf; flags="-C target-feature=+crt-static -L /usr/local/$musl/lib -L /usr/local/lib/gcc/$musl/9.2.0" ;;
+          esac
+          printf 'TARGET=%s\nTOOLCHAIN=%s\nRUSTFLAGS=%s\n' "$target" "$toolchain" "$flags" >> "$GITHUB_ENV"
+          if [ "$ARCH" != arm64 ]; then
+            export TARGET="$target" MUSL="$musl"
+            python3 - <<'PY'
+          import os, pathlib, re, tomllib
+          path = pathlib.Path("backend/Cross.toml")
+          s = path.read_text()
+          target, musl = os.environ["TARGET"], os.environ["MUSL"]
+          header = "[target." + target + "]"
+          start = s.index(header)
+          end = s.find("\n[", start + len(header))
+          if end == -1:
+              end = len(s)
+          section = s[start:end]
+          section, n = re.subn(r'pre-build\s*=\s*\[([^\n]*)\]', r'pre-build = [\1, "apt-get update && apt-get install -y --no-install-recommends clang libclang-dev"]', section)
+          assert n == 1
+          s = s[:start] + section.rstrip() + "\n\n" + s[end:].lstrip("\n")
+          s += '\n[target.' + target + '.env]\npassthrough = ["BINDGEN_EXTRA_CLANG_ARGS=--sysroot=/usr/local/' + musl + ' -isystem /usr/local/' + musl + '/include"]\n'
+          tomllib.loads(s)
+          path.write_text(s)
+          PY
+          fi
+      - name: Build frontend with locked dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile && bun run build
+      - name: Install Rust and cross
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal -c rust-src
+          cargo install cross --git https://github.com/cross-rs/cross --locked
+          rustc +"$TOOLCHAIN" -Vv
+          cross --version
+          bun --version
+      - name: Prepare identical size profiles and embedded resources
+        working-directory: backend
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import pathlib, re
+          path = pathlib.Path("Cargo.toml")
+          s = path.read_text()
+          s = re.split(r'(?m)^\[profile\.router\]', s, maxsplit=1)[0].rstrip()
+          s += '\n\n[profile.router]\ninherits = "release"\nopt-level = "s"\n\n[profile.router.package.xkeen-ui]\nopt-level = "z"\n\n[profile.router-min]\ninherits = "release"\nopt-level = "z"\n'
+          if pathlib.Path("src/xray_subscription_generator.rs").exists():
+              s += '\n[profile.router.package.rquickjs-sys]\nopt-level = "z"\n'
+          path.write_text(s)
+          PY
+          cp -r ../frontend/dist ./dist
+          sed -i 's|\.\./frontend/dist|./dist|' src/frontend_embedder.rs
+          if [ -f src/xray_subscription_generator.rs ]; then
+            cp ../frontend/src/lib/generator.js ./generator.js
+            sed -i 's|../../frontend/src/lib/generator.js|../generator.js|' src/xray_subscription_generator.rs
+          fi
+          mkdir -p ../measurements
+          git rev-parse HEAD > ../measurements/source-sha.txt
+          rustc +"$TOOLCHAIN" -Vv > ../measurements/rustc.txt
+          cross --version > ../measurements/cross.txt
+          bun --version > ../measurements/bun.txt
+          cp Cargo.toml ../measurements/build-Cargo.toml
+          cp Cross.toml ../measurements/build-Cross.toml
+          sha256sum Cargo.lock > ../measurements/lock.sha256
+          find dist -type f -printf '%s %p\n' | sort -nr > ../measurements/frontend-bytes.txt
+      - name: Build and measure raw ELF, not archive
+        working-directory: backend
+        shell: bash
+        env:
+          SOURCE: ${{ matrix.source }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          printf 'source\tarch\tprofile\tbytes\tsha256\n' > ../measurements/sizes.tsv
+          for profile in router router-min; do
+            cross +"$TOOLCHAIN" build --locked --profile "$profile" --target "$TARGET"
+            elf="target/$TARGET/$profile/xkeen-ui"
+            bytes=$(stat -c %s "$elf")
+            hash=$(sha256sum "$elf" | cut -d' ' -f1)
+            printf '%s\t%s\t%s\t%s\t%s\n' "$SOURCE" "$ARCH" "$profile" "$bytes" "$hash" | tee -a ../measurements/sizes.tsv
+            readelf -h -S -l -W "$elf" > "../measurements/$profile-elf.txt"
+            size -A -d "$elf" > "../measurements/$profile-sections.txt" || true
+          done
+          cat ../measurements/sizes.tsv >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: size-${{ matrix.source }}-${{ matrix.arch }}
+          path: measurements/
+          if-no-files-found: warn
+  compare:
+    if: always()
+    needs: measure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: size-*
+          path: measurements
+      - name: Compare like-for-like profiles
+        run: |
+          python3 - <<'PY'
+          import csv, pathlib, os
+          rows = {}
+          for path in pathlib.Path("measurements").rglob("sizes.tsv"):
+              for r in csv.DictReader(path.open(), delimiter="\t"):
+                  rows[r["source"], r["arch"], r["profile"]] = int(r["bytes"])
+          lines = ["| Arch | Profile | Base bytes | PR bytes | Experiment bytes | PR delta | Experiment delta | Saved vs PR |", "|---|---|---:|---:|---:|---:|---:|---:|"]
+          def fmt(x): return "not built" if x is None else f"{x:,}"
+          def delta(a,b): return None if a is None or b is None else a-b
+          for arch in ["arm64","mips32","mips32le"]:
+              for profile in ["router","router-min"]:
+                  b,p,e = (rows.get((src,arch,profile)) for src in ["base","current","experiment"])
+                  lines.append("| " + " | ".join([arch,profile,*map(fmt,[b,p,e,delta(p,b),delta(e,b),delta(p,e)])]) + " |")
+          report = "\n".join(lines)+"\n"
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out: out.write(report)
+          if len(rows) != 18: raise SystemExit("Incomplete build matrix; do not claim a measured target.")
+          PY

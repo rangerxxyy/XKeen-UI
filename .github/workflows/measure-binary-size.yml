@@ -62,7 +62,7 @@ jobs:
           rustup toolchain install "$TOOLCHAIN" --profile minimal -c rust-src
           cargo install cross --git https://github.com/cross-rs/cross --locked
           rustc +"$TOOLCHAIN" -Vv
-          cross --version
+          (cd backend && cross --version)
           bun --version
       - name: Prepare identical size profiles and embedded resources
         working-directory: backend
@@ -87,7 +87,7 @@ jobs:
           mkdir -p ../measurements
           git rev-parse HEAD > ../measurements/source-sha.txt
           rustc +"$TOOLCHAIN" -Vv > ../measurements/rustc.txt
-          cross --version > ../measurements/cross.txt
+          cross --version > ../measurements/cross.txt || printf 'cross version query failed\n' > ../measurements/cross.txt
           bun --version > ../measurements/bun.txt
           cp Cargo.toml ../measurements/build-Cargo.toml
           cp Cross.toml ../measurements/build-Cross.toml

@@ -32,7 +32,7 @@ jobs:
             mips32) target=mips-unknown-linux-musl; toolchain=nightly; musl=mips-linux-muslsf; flags="-C target-feature=+crt-static -L /usr/local/$musl/lib -L /usr/local/lib/gcc/$musl/9.2.0" ;;
             mips32le) target=mipsel-unknown-linux-musl; toolchain=nightly; musl=mipsel-linux-muslsf; flags="-C target-feature=+crt-static -L /usr/local/$musl/lib -L /usr/local/lib/gcc/$musl/9.2.0" ;;
           esac
-          printf 'TARGET=%s\nTOOLCHAIN=%s\nRUSTFLAGS=%s\n' "$target" "$toolchain" "$flags" >> "$GITHUB_ENV"
+          printf 'TARGET=%s\nTOOLCHAIN=%s\nTARGET_RUSTFLAGS=%s\n' "$target" "$toolchain" "$flags" >> "$GITHUB_ENV"
           if [ "$ARCH" != arm64 ]; then
             export TARGET="$target" MUSL="$musl"
             python3 - <<'PY'
@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           printf 'source\tarch\tprofile\tbytes\tsha256\n' > ../measurements/sizes.tsv
           for profile in router router-min; do
-            cross +"$TOOLCHAIN" build --locked --profile "$profile" --target "$TARGET"
+            RUSTFLAGS="$TARGET_RUSTFLAGS" cross +"$TOOLCHAIN" build --locked --profile "$profile" --target "$TARGET"
             elf="target/$TARGET/$profile/xkeen-ui"
             bytes=$(stat -c %s "$elf")
             hash=$(sha256sum "$elf" | cut -d' ' -f1)

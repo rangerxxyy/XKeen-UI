@@ -118,25 +118,17 @@ jobs:
           cross +${{ matrix.toolchain }} build --release --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/xkeen-ui ../xkeen-ui-${{ matrix.name }}
 
+      - name: Verify static non-PIE MIPS binaries
+        if: startsWith(matrix.name, 'mips32')
+        env:
+          BINARY: xkeen-ui-${{ matrix.name }}
+        run: |
+          file "$BINARY"
+          readelf -h "$BINARY" | grep 'Type:'
+          file "$BINARY" | grep -q 'statically linked'
+          readelf -h "$BINARY" | grep -Eq 'Type:[[:space:]]+EXEC'
+
       - uses: actions/upload-artifact@v7
         with:
           name: xkeen-ui-${{ matrix.name }}
           path: xkeen-ui-${{ matrix.name }}
-
-  release:
-    runs-on: ubuntu-latest
-    needs: build
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-      - uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ inputs.version }}
-          prerelease: true
-          files: artifacts/xkeen-ui-*/*

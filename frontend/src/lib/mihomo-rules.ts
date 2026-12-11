@@ -285,10 +285,10 @@ export function serializeMihomoCondition(node: MihomoConditionNode): string {
 }
 
 export function serializeMihomoRoutingCondition(node: MihomoConditionNode, target: string): string {
-  const { options = [], ...condition } = node
-  if (COMMA_PAYLOAD_TYPES.has(node.type.toUpperCase()) && options.length)
-    throw new Error('Этот тип условия не поддерживает дополнительные параметры')
-  return [serializeMihomoCondition(condition), target, ...options].join(',')
+  const options = node.options ?? []
+  const encoded = serializeMihomoCondition(node)
+  const payload = options.length ? encoded.slice(0, -(`,${options.join(',')}`.length)) : encoded
+  return [payload, target, ...options].join(',')
 }
 
 export function summarizeMihomoCondition(raw: string): string {

@@ -339,3 +339,14 @@ test('serializing a route from a leaf condition places flags after its destinati
   const logical = routing.changeMihomoConditionType(node, 'NOT')
   assert.equal(routing.serializeMihomoRoutingCondition(logical, 'DIRECT'), 'NOT,((IP-CIDR,10.0.0.0/8,no-resolve)),DIRECT')
 })
+
+
+test('logical summaries share the tree parser and retain regex commas and braces', () => {
+  const raw = 'AND,((DOMAIN-REGEX,^foo{1,3}$),(NOT,((NETWORK,udp)))),Proxy'
+  assert.deepEqual(routing.getMihomoRuleConditions(raw), [
+    { field: 'DOMAIN-REGEX', value: '^foo{1,3}$' },
+    { field: 'NETWORK', value: 'udp' },
+  ])
+  const brace = 'AND,((DOMAIN-REGEX,^foo\\{$),(NETWORK,tcp))'
+  assert.equal(routing.serializeMihomoCondition(routing.parseMihomoCondition(brace)), brace)
+})

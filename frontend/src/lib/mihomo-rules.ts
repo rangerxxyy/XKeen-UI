@@ -332,31 +332,23 @@ export function completeMihomoRoutingDraft(raw: string): string {
   return editMihomoRuleMatcher(raw, rule.type, rule.matcher)
 }
 
+// The core's logical parser counts parentheses, not regex braces or brackets.
 function splitRuleFields(rule: string): string[] {
   const fields: string[] = []
   let start = 0
   let depth = 0
-  let quote = ''
-  let escaped = false
   for (let index = 0; index < rule.length; index++) {
     const char = rule[index]
-    if (quote) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === quote) quote = ''
-      continue
-    }
-    if (char === '"' || char === "'") {
-      quote = char
-    } else if (char === '(' || char === '[' || char === '{') {
-      depth++
-    } else if (char === ')' || char === ']' || char === '}') {
-      depth = Math.max(0, depth - 1)
+    if (char === '(') depth++
+    else if (char === ')') {
+      depth--
+      if (depth < 0) throw new Error('Некорректные скобки условия')
     } else if (char === ',' && depth === 0) {
       fields.push(rule.slice(start, index).trim())
       start = index + 1
     }
   }
+  if (depth !== 0) throw new Error('Некорректные скобки условия')
   fields.push(rule.slice(start).trim())
   return fields
 }
@@ -466,48 +458,18 @@ export function moveMihomoRuleGroup(count: number, indices: number[], beforeInde
   return order
 }
 
-function stripOuterParentheses(value: string): string {
-  let result = value.trim()
-  while (result.startsWith('(') && result.endsWith(')')) {
-    let depth = 0
-    let quote = ''
-    let escaped = false
-    let closesAtEnd = false
-    for (let index = 0; index < result.length; index++) {
-      const char = result[index]
-      if (quote) {
-        if (escaped) escaped = false
-        else if (char === '\\') escaped = true
-        else if (char === quote) quote = ''
-        continue
-      }
-      if (char === '"' || char === "'") quote = char
-      else if (char === '(') depth++
-      else if (char === ')' && --depth === 0) {
-        closesAtEnd = index === result.length - 1
-        break
-      }
-    }
-    if (!closesAtEnd) break
-    result = result.slice(1, -1).trim()
-  }
-  return result
-}
-
-function collectMihomoRuleConditions(expression: string, depth = 0): MihomoRuleCondition[] {
-  if (depth > 8) return []
-  const normalized = stripOuterParentheses(expression)
-  const fields = splitRuleFields(normalized)
-  if (fields.length === 2 && /^[a-z0-9_-]+$/i.test(fields[0]) && fields[1]) {
-    return [{ field: fields[0], value: fields[1] }]
-  }
-  return fields.flatMap((field) => collectMihomoRuleConditions(field, depth + 1))
-}
-
 export function getMihomoRuleConditions(rule: string, payload = false): MihomoRuleCondition[] {
-  const fields = splitRuleFields(rule)
-  if (!['AND', 'OR', 'NOT'].includes((fields[0] ?? '').toUpperCase())) return []
-  return collectMihomoRuleConditions(fields.slice(1, payload ? undefined : getRuleTargetIndex(fields)).join(','))
+  const parsed = describeMihomoRoutingRule(rule)
+  const type = parsed.type.toUpperCase()
+  if (!['AND', 'OR', 'NOT'].includes(type)) return []
+  try {
+    const node = parseMihomoCondition(payload ? rule : `${type},${parsed.matcher}`)
+    const flatten = (condition: MihomoConditionNode): MihomoRuleCondition[] =>
+      condition.children ? condition.children.flatMap(flatten) : [{ field: condition.type, value: condition.value ?? '' }]
+    return flatten(node)
+  } catch {
+    return []
+  }
 }
 
 function parseMihomoRulesDocument(content: string): { doc: Document; rules: YAMLSeq } {

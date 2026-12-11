@@ -1,12 +1,11 @@
 import { ProviderLabel } from '../configuration/mihomo/ProviderLabel'
-import { mihomoRuleColor } from '@/lib/mihomo-rule-color'
 import { cn } from '@/lib/utils'
 import { NetworkSelect } from '../configuration/mihomo/NetworkSelect'
 import { useEffect, useMemo, useState } from 'react'
 import { IconListDetails } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -38,6 +37,7 @@ export function AddMihomoRuleDialog({
   initialOperation,
   initialProviderName,
   initialTarget,
+  initialGroupName,
   onOpenChange,
   onInsert,
   showToast,
@@ -107,6 +107,7 @@ export function AddMihomoRuleDialog({
           value: input,
           providerName,
           target,
+          groupName: initialGroupName,
         })
       )
       onOpenChange(false)
@@ -116,18 +117,17 @@ export function AddMihomoRuleDialog({
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={`w-full max-w-[95vw]! p-0! ${logical ? 'sm:max-w-3xl!' : 'sm:max-w-130!'}`}>
-        <div className="flex max-h-[90dvh] flex-col gap-4 overflow-hidden p-5 sm:p-6">
+      <DialogContent className={cn('flex max-h-[90dvh] min-w-0 flex-col gap-4', logical ? 'sm:max-w-3xl' : 'sm:max-w-lg')}>
           <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2 pr-8">
-              <IconListDetails size={22} className="text-chart-2" />
+              <IconListDetails />
               Конструктор правил
             </DialogTitle>
             <DialogDescription>Изменения добавляются в редактор. Для применения конфигурации нажмите «Применить».</DialogDescription>
           </DialogHeader>
-          <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
-            <div className="grid gap-2">
-              <Label htmlFor="mihomo-rule-operation">Куда добавить</Label>
+          <FieldGroup className="min-h-0 min-w-0 gap-4 overflow-y-auto">
+            <Field>
+              <FieldLabel htmlFor="mihomo-rule-operation">Куда добавить</FieldLabel>
               <Select
                 value={operation}
                 items={Object.fromEntries(destinations)}
@@ -154,12 +154,13 @@ export function AddMihomoRuleDialog({
                   </SelectGroup>
                 </SelectContent>
               </Select>
-            </div>
+            </Field>
             {operation === 'inline' && (
-              <div className="grid gap-2">
-                <Label htmlFor="mihomo-rule-provider">Rule-provider</Label>
+              <Field>
+                <FieldLabel htmlFor="mihomo-rule-provider">Rule-provider</FieldLabel>
                 <Select
-                  value={providerName}
+                  value={providerName || null}
+                  items={inlineProviders.map((p) => ({ value: p.name, label: p.name }))}
                   onValueChange={(name) => {
                     setProviderName(name)
                     changeType(options.providers.find((p) => p.name === name)?.behavior === 'ipcidr' ? 'IP-CIDR' : 'DOMAIN-SUFFIX')
@@ -180,41 +181,43 @@ export function AddMihomoRuleDialog({
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-              </div>
+              </Field>
             )}
             {logical ? (
               <ConditionEditor
                 node={condition}
                 providers={options.providers.map((p) => p.name)}
+                types={types}
                 onChange={(node) => {
                   setCondition(node)
                   setType(node.type)
                   setValue(node.value ?? '')
+                  if (node.type === 'RULE-SET') setProviderName(node.value ?? '')
                 }}
               />
             ) : (
               <>
-                <div className="grid gap-2">
-                  <Label htmlFor="mihomo-rule-type">Тип правила</Label>
-                  <Select value={type} onValueChange={changeType}>
-                    <SelectTrigger id="mihomo-rule-type" className={cn('w-full', mihomoRuleColor(type, '', false))}>
+                <Field>
+                  <FieldLabel htmlFor="mihomo-rule-type">Тип правила</FieldLabel>
+                  <Select value={type} items={types.map((value) => ({ value, label: value }))} onValueChange={changeType}>
+                    <SelectTrigger id="mihomo-rule-type" className="w-full min-w-0">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
                         {types.map((t) => (
-                          <SelectItem key={t} value={t} className={mihomoRuleColor(t, '', false)}>
+                          <SelectItem key={t} value={t}>
                             {t}
                           </SelectItem>
                         ))}
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                </div>
+                </Field>
                 {type === 'RULE-SET' ? (
-                  <div className="grid gap-2">
-                    <Label htmlFor="mihomo-rule-provider">Rule-provider</Label>
-                    <Select value={providerName} onValueChange={setProviderName}>
+                  <Field>
+                    <FieldLabel htmlFor="mihomo-rule-provider">Rule-provider</FieldLabel>
+                    <Select value={providerName || null} items={options.providers.map((p) => ({ value: p.name, label: p.name }))} onValueChange={setProviderName}>
                       <SelectTrigger id="mihomo-rule-provider" className="w-full">
                         <SelectValue placeholder="Выберите провайдер">
                           {providerName ? <ProviderLabel name={providerName} /> : 'Выберите провайдер'}
@@ -230,10 +233,10 @@ export function AddMihomoRuleDialog({
                         </SelectGroup>
                       </SelectContent>
                     </Select>
-                  </div>
+                  </Field>
                 ) : (
-                  <div className="grid gap-2">
-                    <Label htmlFor="mihomo-rule-value">Значение</Label>
+                  <Field>
+                    <FieldLabel htmlFor="mihomo-rule-value">Значение</FieldLabel>
                     {type === 'NETWORK' ? (
                       <NetworkSelect id="mihomo-rule-value" value={value} onValueChange={setValue} />
                     ) : (
@@ -241,21 +244,21 @@ export function AddMihomoRuleDialog({
                         <Textarea
                           id="mihomo-rule-value"
                           rows={1}
-                          className="max-h-60 min-h-9! resize-y"
+                          className="max-h-60 resize-y"
                           value={value}
                           onChange={(event) => setValue(event.target.value)}
                           placeholder={type.startsWith('IP-') ? '192.168.1.0/24' : 'google.com'}
                         />
-                        <p className="text-muted-foreground text-xs">Одно значение на строку</p>{' '}
+                        <FieldDescription>Одно значение на строку</FieldDescription>
                       </>
                     )}
-                  </div>
+                  </Field>
                 )}
               </>
             )}
             {operation === 'rules' && (
-              <div className="grid gap-2">
-                <Label htmlFor="mihomo-rule-target">Селектор / маршрут</Label>
+              <Field>
+                <FieldLabel htmlFor="mihomo-rule-target">Селектор / маршрут</FieldLabel>
                 <Select value={target} items={Object.fromEntries(targets.map((t) => [t, t]))} onValueChange={setTarget}>
                   <SelectTrigger id="mihomo-rule-target" className="w-full">
                     <SelectValue placeholder="Выберите селектор">
@@ -272,13 +275,13 @@ export function AddMihomoRuleDialog({
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-              </div>
+              </Field>
             )}
-            <div className="bg-muted/40 rounded-lg border p-3">
-              <p className="text-muted-foreground mb-1 text-xs">Предпросмотр</p>
-              <pre className="overflow-x-auto text-xs break-all whitespace-pre-wrap">{preview || error}</pre>
-            </div>
-          </div>
+            <Field data-invalid={!!error}>
+              <FieldLabel>Предпросмотр</FieldLabel>
+              {error ? <FieldError>{error}</FieldError> : <pre className="min-w-0 overflow-x-auto whitespace-pre-wrap break-words">{preview}</pre>}
+            </Field>
+          </FieldGroup>
           <DialogFooter className="shrink-0">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
               Отмена
@@ -287,7 +290,6 @@ export function AddMihomoRuleDialog({
               Добавить правило
             </Button>
           </DialogFooter>
-        </div>
       </DialogContent>
     </Dialog>
   )

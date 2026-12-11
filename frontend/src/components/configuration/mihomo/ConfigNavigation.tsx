@@ -1,6 +1,7 @@
 import { IconCheck, IconChevronDown, IconCode, IconRoute } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
 import { TabsTrigger } from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
@@ -87,11 +88,12 @@ export function ConfigNavigation({ value, onChange, onOpen }: ConfigNavigationPr
         onPointerEnter={cancelClose}
         onPointerLeave={scheduleClose}
         onFocusCapture={cancelClose}
-        className="bg-input-background border-border w-48 gap-0.5 rounded-md border p-1 duration-150"
+        className="w-48 gap-1 p-1"
       >
         <div role="group" aria-label="Разделы конфигурации" className="flex flex-col gap-0.5">
           {sections.map((section) => (
-            <button
+            <Button
+              variant={value === section.value ? 'secondary' : 'ghost'}
               key={section.value}
               type="button"
               onClick={() => {
@@ -100,15 +102,13 @@ export function ConfigNavigation({ value, onChange, onOpen }: ConfigNavigationPr
                 onChange(section.value)
                 setOpen(false)
               }}
-              className={cn(
-                'flex w-full cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1.25 text-left text-sm transition-colors outline-none hover:bg-(--menu-active-bg) hover:font-semibold hover:text-[#60a5fa] focus-visible:bg-(--menu-active-bg) focus-visible:text-[#60a5fa]',
-                value === section.value ? 'text-foreground' : 'text-muted-foreground'
-              )}
+              className="w-full justify-start"
+              aria-pressed={value === section.value}
             >
-              {section.value === 'editor' ? <IconCode size={16} /> : <IconRoute size={16} />}
+              {section.value === 'editor' ? <IconCode data-icon="inline-start" /> : <IconRoute data-icon="inline-start" />}
               <span className="flex-1">{section.label}</span>
-              {value === section.value && <IconCheck size={14} />}
-            </button>
+              {value === section.value && <IconCheck />}
+            </Button>
           ))}
         </div>
       </PopoverContent>

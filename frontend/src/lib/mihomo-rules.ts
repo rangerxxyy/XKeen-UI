@@ -214,6 +214,20 @@ export interface MihomoConditionNode {
   options?: string[]
 }
 
+export function changeMihomoConditionType(node: MihomoConditionNode, type: string): MihomoConditionNode {
+  if (node.type === type) return node
+  const logical = ['AND', 'OR', 'NOT']
+  if (logical.includes(type)) {
+    const children = logical.includes(node.type) ? (node.children ?? []) : [node]
+    // Negating an existing group must not discard its other conditions.
+    return {
+      type,
+      children: type === 'NOT' && children.length > 1 ? [node] : children,
+    }
+  }
+  return { type, value: logical.includes(node.type) ? '' : node.value ?? '', options: node.options }
+}
+
 export function parseMihomoCondition(raw: string): MihomoConditionNode {
   const fields = splitRuleFields(raw)
   const type = fields[0].toUpperCase()
@@ -262,7 +276,7 @@ export function summarizeMihomoCondition(raw: string): string {
     return `${node.type}: ${node.value}${node.options?.length ? ` [${node.options.join(', ')}]` : ''}`
   }
   const node = parseMihomoCondition(raw)
-  return node.type === 'NOT' ? format(node.children![0]) : format(node)
+  return format(node)
 }
 
 export function insertMihomoRoutingRuleAt(content: string, index: number, raw: string): string {

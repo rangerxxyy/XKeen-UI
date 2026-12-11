@@ -8,7 +8,7 @@ test('logical row summary displays domains and nested operators', () => {
     routing.summarizeMihomoCondition('OR,((DOMAIN-SUFFIX,example.org),(NETWORK,udp))'),
     'DOMAIN-SUFFIX: example.org / NETWORK: udp'
   )
-  assert.equal(routing.summarizeMihomoCondition('NOT,((DOMAIN,example.net))'), 'DOMAIN: example.net')
+  assert.equal(routing.summarizeMihomoCondition('NOT,((DOMAIN,example.net))'), 'NOT (DOMAIN: example.net)')
   assert.equal(
     routing.summarizeMihomoCondition('AND,((DOMAIN,example.com),(NOT,((NETWORK,udp))))'),
     'DOMAIN: example.com И NOT (NETWORK: udp)'
@@ -304,4 +304,16 @@ test('RULE-SET insertion accepts an aliased provider listed by the inspector', (
   assert.deepEqual(parse(routing.addMihomoRule(yaml, { operation: 'rule-set', providerName: 'aliased', target: 'DIRECT' })).rules, [
     'RULE-SET,aliased,DIRECT',
   ])
+})
+
+
+test('changing logical operator preserves the existing condition tree', () => {
+  const and = routing.parseMihomoCondition('AND,((DOMAIN,a.test),(NETWORK,udp))')
+  const or = routing.changeMihomoConditionType(and, 'OR')
+  assert.deepEqual(or.children, and.children)
+  assert.equal(routing.serializeMihomoCondition(or), 'OR,((DOMAIN,a.test),(NETWORK,udp))')
+  const not = routing.changeMihomoConditionType(and, 'NOT')
+  assert.equal(routing.serializeMihomoCondition(not), 'NOT,((AND,((DOMAIN,a.test),(NETWORK,udp))))')
+  const leaf = routing.parseMihomoCondition('IP-CIDR,10.0.0.0/8,no-resolve')
+  assert.equal(routing.serializeMihomoCondition(routing.changeMihomoConditionType(leaf, 'NOT')), 'NOT,((IP-CIDR,10.0.0.0/8,no-resolve))')
 })

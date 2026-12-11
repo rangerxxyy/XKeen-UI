@@ -11,10 +11,10 @@ interface Props {
 }
 
 export function NetworkSelect({ value, onValueChange, label, id, className }: Props) {
-  const selected = value.toLowerCase()
+  const selected = value
   const values = [...new Set(['tcp', 'udp', ...(selected ? [selected] : [])])]
   return (
-    <Select value={selected} items={Object.fromEntries(values.map((item) => [item, item]))} onValueChange={onValueChange}>
+    <Select value={selected || null} items={values.map((item) => ({ value: item, label: item }))} onValueChange={onValueChange}>
       <SelectTrigger id={id} aria-label={label} className={cn('w-full min-w-0', className)}>
         <SelectValue placeholder="Выберите сеть" />
       </SelectTrigger>

@@ -21,6 +21,15 @@ export const MIHOMO_RULE_TYPES = [
   'IN-PORT',
   'IN-TYPE',
   'IN-NAME',
+  'IN-USER',
+  'REMATCH-NAME',
+  'PROCESS-NAME',
+  'PROCESS-PATH',
+  'PROCESS-NAME-WILDCARD',
+  'PROCESS-PATH-WILDCARD',
+  'PROCESS-NAME-REGEX',
+  'PROCESS-PATH-REGEX',
+  'UID',
   'NETWORK',
   'DSCP',
 ] as const
@@ -228,21 +237,28 @@ export function changeMihomoConditionType(node: MihomoConditionNode, type: strin
   return { type, value: logical.includes(node.type) ? '' : node.value ?? '', options: node.options }
 }
 
+// Match the field semantics of Mihomo rules/common.ParseRulePayload.
+const COMMA_PAYLOAD_TYPES = new Set(['AND', 'OR', 'NOT', 'SUB-RULE', 'DOMAIN-REGEX', 'PROCESS-NAME-REGEX', 'PROCESS-PATH-REGEX'])
+
 export function parseMihomoCondition(raw: string): MihomoConditionNode {
-  const fields = splitRuleFields(raw)
-  const type = fields[0].toUpperCase()
+  const separator = raw.indexOf(',')
+  const type = (separator < 0 ? raw : raw.slice(0, separator)).trim().toUpperCase()
+  const payload = separator < 0 ? '' : raw.slice(separator + 1).trim()
+  const fields = [type, ...payload.split(',').map((field) => field.trim())]
   if (['AND', 'OR', 'NOT'].includes(type)) {
-    const body = fields[1] ?? ''
+    const body = payload
     if (!body.startsWith('(') || !body.endsWith(')')) throw new Error('Некорректные скобки условия')
     const children = splitRuleFields(body.slice(1, -1)).map((part) => {
       if (!part.startsWith('(') || !part.endsWith(')')) throw new Error('Некорректные скобки условия')
       return parseMihomoCondition(part.slice(1, -1))
     })
-    const node = { type, children, options: fields.slice(2) }
+    const node = { type, children }
     serializeMihomoCondition(node)
     return node
   }
-  const node = { type, value: fields[1] ?? '', options: fields.slice(2) }
+  const node = COMMA_PAYLOAD_TYPES.has(type)
+    ? { type, value: payload, options: [] }
+    : { type, value: fields[1] ?? '', options: fields.slice(2) }
   serializeMihomoCondition(node)
   return node
 }
@@ -250,7 +266,8 @@ export function parseMihomoCondition(raw: string): MihomoConditionNode {
 export function serializeMihomoCondition(node: MihomoConditionNode): string {
   const type = node.type.toUpperCase()
   const flags = node.options ?? []
-  if (flags.some((flag) => !['no-resolve', 'src'].includes(flag))) throw new Error('Неизвестные параметры условия')
+  if (flags.some((flag) => !flag || /[\r\n,]/.test(flag))) throw new Error('Некорректный параметр условия')
+  if (COMMA_PAYLOAD_TYPES.has(type) && flags.length) throw new Error('Этот тип условия не поддерживает дополнительные параметры')
   if (['AND', 'OR', 'NOT'].includes(type)) {
     const children = node.children ?? []
     if (!children.length || (type === 'NOT' && children.length !== 1)) throw new Error('NOT требует одно условие; AND/OR — хотя бы одно')
@@ -258,7 +275,8 @@ export function serializeMihomoCondition(node: MihomoConditionNode): string {
   }
   if (![...MIHOMO_RULE_TYPES, 'RULE-SET'].includes(type as MihomoRuleType)) throw new Error('Неподдерживаемый тип условия')
   const value = node.value?.trim() ?? ''
-  if (!value || /[\r\n,]/.test(value)) throw new Error('Введите значение условия в одну строку без запятых')
+  if (!value || /[\r\n]/.test(value) || (!COMMA_PAYLOAD_TYPES.has(type) && value.includes(',')))
+    throw new Error('Введите корректное значение условия в одну строку')
   return [type, value, ...flags].join(',')
 }
 
@@ -290,8 +308,11 @@ export function insertMihomoRoutingRuleAt(content: string, index: number, raw: s
 
 export function completeMihomoRoutingDraft(raw: string): string {
   const rule = describeMihomoRoutingRule(raw)
-  if (!rule.matcher || !rule.target) throw new Error('Заполните значение и маршрут')
+  if (!rule.target || (rule.type.toUpperCase() !== 'MATCH' && !rule.matcher)) throw new Error('Заполните значение и маршрут')
   ensureTarget(rule.target)
+  if (rule.type.toUpperCase() === 'MATCH') return `MATCH,${rule.target}`
+  if (getMihomoRuleOptions(raw).some((option) => !['no-resolve', 'src'].includes(option)))
+    throw new Error('Некорректные параметры нового правила')
   if (['AND', 'OR', 'NOT'].includes(rule.type)) {
     return [serializeMihomoCondition(parseMihomoCondition(`${rule.type},${rule.matcher}`)), rule.target, ...getMihomoRuleOptions(raw)].join(
       ','
@@ -332,28 +353,27 @@ function splitRuleFields(rule: string): string[] {
 function getRuleTargetIndex(fields: string[]): number {
   const type = (fields[0] ?? '').toUpperCase()
   if (type === 'MATCH') return 1
-  if (type === 'RULE-SET') return 2
-  let index = fields.length - 1
-  // A destination is required before flags. Do not confuse a proxy named
-  // "src" or "no-resolve" with an option when it occupies that position.
-  while (index > 2 && ['no-resolve', 'src'].includes(fields[index].toLowerCase())) {
-    index--
-  }
-  return index
+  return COMMA_PAYLOAD_TYPES.has(type) ? Math.max(2, fields.length - 1) : 2
+}
+
+function routingFields(rule: string): string[] {
+  return rule.split(',').map((field) => field.trim())
 }
 
 export function getMihomoRuleOptions(rule: string, payload = false): string[] {
-  const fields = splitRuleFields(rule)
-  if (payload) return fields.slice(2).every((field) => ['no-resolve', 'src'].includes(field.toLowerCase())) ? fields.slice(2) : []
-  return fields.slice(getRuleTargetIndex(fields) + 1)
+  const fields = routingFields(rule)
+  const type = fields[0].toUpperCase()
+  if (COMMA_PAYLOAD_TYPES.has(type) || type === 'MATCH') return []
+  return fields.slice(payload ? 2 : 3)
 }
 
 export function setMihomoRuleOptions(rule: string, options: string[]): string {
   if (options.some((option) => !['no-resolve', 'src'].includes(option))) throw new Error('Неизвестный параметр правила')
-  const fields = splitRuleFields(rule)
+  const fields = routingFields(rule)
   const targetIndex = getRuleTargetIndex(fields)
-  if (targetIndex < 2 || !fields[targetIndex]) throw new Error('Не удалось определить маршрут правила')
-  return [...fields.slice(0, targetIndex + 1), ...new Set(options)].join(',')
+  if (targetIndex < 2 || !fields[targetIndex] || COMMA_PAYLOAD_TYPES.has(fields[0].toUpperCase())) throw new Error('Правило не поддерживает эти параметры')
+  const other = fields.slice(targetIndex + 1).filter((option) => !['no-resolve', 'src'].includes(option))
+  return [...fields.slice(0, targetIndex + 1), ...new Set([...other, ...options])].join(',')
 }
 
 /** Edits a single condition without changing its destination or trailing options. */
@@ -361,7 +381,7 @@ export function editMihomoRuleMatcher(rule: string, type: string, matcher: strin
   const value = matcher.trim()
   if (!value || /[\r\n]/.test(value)) throw new Error('Введите непустое значение в одну строку')
   if (!/^[A-Z][A-Z0-9-]*$/.test(type)) throw new Error('Некорректный тип правила')
-  if (!['AND', 'OR', 'NOT', 'SUB-RULE'].includes(type) && value.includes(',')) throw new Error('Значение не должно содержать запятых')
+  if (!COMMA_PAYLOAD_TYPES.has(type) && value.includes(',')) throw new Error('Значение не должно содержать запятых')
   if (payload && behavior === 'domain') {
     if (type === 'DOMAIN-SUFFIX') {
       if (/^\+?\./.test(value)) return value
@@ -373,21 +393,16 @@ export function editMihomoRuleMatcher(rule: string, type: string, matcher: strin
   if (payload) return [type, value, ...getMihomoRuleOptions(rule, true)].join(',')
   const original = describeMihomoRoutingRule(rule)
   if (!original.target) throw new Error('Не удалось определить маршрут правила')
-  return [type, value, original.target, ...getMihomoRuleOptions(rule)].join(',')
+  const options = COMMA_PAYLOAD_TYPES.has(type) ? [] : getMihomoRuleOptions(rule)
+  return [type, value, original.target, ...options].join(',')
 }
 
 export function describeMihomoRoutingRule(rule: string): MihomoRoutingRule {
-  const fields = splitRuleFields(rule)
-  const type = fields[0] || 'RULE'
-  const normalizedType = type.toUpperCase()
-  const isComposite = ['AND', 'OR', 'NOT'].includes(normalizedType)
+  const fields = routingFields(rule)
+  const type = (fields[0] || 'RULE').toUpperCase()
   const targetIndex = getRuleTargetIndex(fields)
-  const matcher =
-    isComposite || normalizedType === 'RULE-SET'
-      ? fields.slice(1, targetIndex).join(', ')
-      : fields.slice(1, Math.max(1, targetIndex)).join(', ')
-  const target = fields[targetIndex] ?? ''
-  return { raw: rule, type, matcher, target }
+  const matcher = type === 'MATCH' ? '' : fields.slice(1, targetIndex).join(',')
+  return { raw: rule, type, matcher, target: fields[targetIndex] ?? '' }
 }
 
 export function groupMihomoRoutingRules(
@@ -561,9 +576,9 @@ export function describeMihomoPayloadRule(rule: string, behavior = 'classical'):
   if (behavior === 'domain')
     return { raw: rule, type: rule.startsWith('.') || rule.startsWith('+.') ? 'DOMAIN-SUFFIX' : 'DOMAIN', matcher: rule, target: '' }
   if (behavior === 'ipcidr') return { raw: rule, type: rule.includes(':') ? 'IP-CIDR6' : 'IP-CIDR', matcher: rule, target: '' }
-  const fields = splitRuleFields(rule)
+  const fields = routingFields(rule)
   const options = getMihomoRuleOptions(rule, true)
-  return { raw: rule, type: fields[0] || 'PAYLOAD', matcher: fields.slice(1, fields.length - options.length).join(', '), target: '' }
+  return { raw: rule, type: fields[0] || 'PAYLOAD', matcher: fields.slice(1, fields.length - options.length).join(','), target: '' }
 }
 
 export function reorderMihomoRoutingRules(content: string, order: number[]): string {
@@ -596,7 +611,7 @@ export function updateMihomoRoutingRuleTargets(content: string, indices: number[
   for (const index of uniqueIndices) {
     const item = rules.items[index]
     if (!isScalar(item) || item.value == null) throw new Error('Правило должно быть строкой YAML')
-    const fields = splitRuleFields(String(item.value))
+    const fields = routingFields(String(item.value))
     if (fields[0]?.toUpperCase() === 'SUB-RULE') throw new Error('SUB-RULE ссылается на подправило, а не на маршрут прокси')
     const targetIndex = getRuleTargetIndex(fields)
     if (targetIndex <= 0 || targetIndex >= fields.length) throw new Error('Не удалось определить маршрут правила')
@@ -711,7 +726,7 @@ export function normalizeMihomoRuleValues(value: string, ruleType: MihomoRuleTyp
       lines.map((line) => {
         if (['AND', 'OR', 'NOT'].includes(ruleType))
           return serializeMihomoCondition(parseMihomoCondition(`${ruleType},${line}`)).slice(ruleType.length + 1)
-        let input = normalizeValue(line)
+        let input = COMMA_PAYLOAD_TYPES.has(ruleType) ? line : normalizeValue(line)
         if (ruleType === 'DOMAIN' || ruleType === 'DOMAIN-SUFFIX') {
           try {
             const url = new URL(/^[a-z]+:\/\//i.test(input) ? input : `https://${input}`)

@@ -317,3 +317,17 @@ test('changing logical operator preserves the existing condition tree', () => {
   const leaf = routing.parseMihomoCondition('IP-CIDR,10.0.0.0/8,no-resolve')
   assert.equal(routing.serializeMihomoCondition(routing.changeMihomoConditionType(leaf, 'NOT')), 'NOT,((IP-CIDR,10.0.0.0/8,no-resolve))')
 })
+
+
+test('routing payloads use the same target position as Mihomo core', () => {
+  const regex = 'DOMAIN-REGEX,^foo[0-9]{1,3}\\.test$,Proxy'
+  assert.equal(routing.describeMihomoRoutingRule(regex).matcher, '^foo[0-9]{1,3}\\.test$')
+  assert.equal(routing.describeMihomoRoutingRule(regex).target, 'Proxy')
+  assert.equal(routing.editMihomoRuleMatcher(regex, 'DOMAIN-REGEX', '^foo{2,4}$'), 'DOMAIN-REGEX,^foo{2,4}$,Proxy')
+  assert.equal(routing.serializeMihomoCondition(routing.parseMihomoCondition('NOT,((DOMAIN-REGEX,^foo{1,3}$))')), 'NOT,((DOMAIN-REGEX,^foo{1,3}$))')
+  const raw = 'RULE-SET,private,Proxy,no-resolve,future-option'
+  assert.equal(routing.describeMihomoRoutingRule(raw).target, 'Proxy')
+  assert.deepEqual(routing.getMihomoRuleOptions(raw), ['no-resolve', 'future-option'])
+  assert.equal(routing.setMihomoRuleOptions(raw, ['src']), 'RULE-SET,private,Proxy,future-option,src')
+  assert.equal(routing.completeMihomoRoutingDraft('MATCH,DIRECT'), 'MATCH,DIRECT')
+})

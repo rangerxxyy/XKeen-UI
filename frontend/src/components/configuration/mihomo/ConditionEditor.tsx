@@ -33,7 +33,7 @@ export function ConditionEditor({ node, onChange, providers, types = CONDITION_T
   const choices = [...new Set([...types, node.type])]
   const providerChoices = [...new Set([...providers, ...(node.value ? [node.value] : [])])]
   const flags = node.options ?? []
-  const showFlags = !logical && (flags.length > 0 || /^(?:IP-|SRC-IP-|GEOIP$|SRC-GEOIP$)/.test(node.type))
+  const showFlags = !logical && (flags.length > 0 || /^(?:IP-|GEOIP$|RULE-SET$)/.test(node.type))
   function changeType(type: string) {
     onChange(changeMihomoConditionType(node, type))
   }
@@ -78,6 +78,7 @@ export function ConditionEditor({ node, onChange, providers, types = CONDITION_T
                 <FieldLabel htmlFor={id + flag}>{flag}</FieldLabel>
               </Field>
             ))}
+            {flags.some((flag) => !['no-resolve', 'src'].includes(flag)) && <FieldDescription>{flags.filter((flag) => !['no-resolve', 'src'].includes(flag)).join(', ')}</FieldDescription>}
           </FieldSet>
         )}
         {logical && (

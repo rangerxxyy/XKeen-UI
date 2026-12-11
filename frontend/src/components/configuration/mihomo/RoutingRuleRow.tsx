@@ -58,7 +58,7 @@ export function MihomoRoutingRuleRow({ draft = false, onConstruct, raw, index, t
         onConstruct(nextType)
         return
       }
-      onChange(draft ? [nextType, nextValue.trim(), rule.target].join(',') : editMihomoRuleMatcher(raw, nextType, nextValue))
+      onChange(draft ? [nextType, nextValue.trim(), rule.target, ...getMihomoRuleOptions(raw)].join(',') : editMihomoRuleMatcher(raw, nextType, nextValue))
     } catch (error) {
       onError(error instanceof Error ? error.message : 'Не удалось изменить правило')
       setValue(rule.matcher)
@@ -140,7 +140,10 @@ export function MihomoRoutingRuleRow({ draft = false, onConstruct, raw, index, t
             <Field className="md:col-span-3">
               <FieldLabel htmlFor={id + '-options'}>Параметры</FieldLabel>
               <Select value={optionValue} items={Object.entries(optionChoices).map(([value, label]) => ({ value, label }))} onValueChange={(next) => {
-                try { onChange(setMihomoRuleOptions(raw, next === 'none' ? [] : next.split(','))) }
+                try {
+                  const selected = next === 'none' ? [] : next.split(',')
+                  onChange(draft ? [type, rule.matcher, rule.target, ...unknownFlags, ...selected].join(',') : setMihomoRuleOptions(raw, selected))
+                }
                 catch (error) { onError(error instanceof Error ? error.message : 'Не удалось изменить параметры') }
               }}>
                 <SelectTrigger id={id + '-options'} className="w-full min-w-0 md:w-fit"><SelectValue /></SelectTrigger>

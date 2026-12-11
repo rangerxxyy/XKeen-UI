@@ -234,7 +234,11 @@ export function changeMihomoConditionType(node: MihomoConditionNode, type: strin
       children: type === 'NOT' && children.length > 1 ? [node] : children,
     }
   }
-  return { type, value: logical.includes(node.type) ? '' : node.value ?? '', options: node.options }
+  return {
+    type,
+    value: logical.includes(node.type) ? '' : node.value ?? '',
+    options: COMMA_PAYLOAD_TYPES.has(type) ? [] : node.options,
+  }
 }
 
 // Match the field semantics of Mihomo rules/common.ParseRulePayload.
@@ -278,6 +282,13 @@ export function serializeMihomoCondition(node: MihomoConditionNode): string {
   if (!value || /[\r\n]/.test(value) || (!COMMA_PAYLOAD_TYPES.has(type) && value.includes(',')))
     throw new Error('Введите корректное значение условия в одну строку')
   return [type, value, ...flags].join(',')
+}
+
+export function serializeMihomoRoutingCondition(node: MihomoConditionNode, target: string): string {
+  const { options = [], ...condition } = node
+  if (COMMA_PAYLOAD_TYPES.has(node.type.toUpperCase()) && options.length)
+    throw new Error('Этот тип условия не поддерживает дополнительные параметры')
+  return [serializeMihomoCondition(condition), target, ...options].join(',')
 }
 
 export function summarizeMihomoCondition(raw: string): string {

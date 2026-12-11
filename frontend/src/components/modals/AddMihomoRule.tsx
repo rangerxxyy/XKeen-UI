@@ -13,6 +13,7 @@ import {
   inspectMihomoRuleConfig,
   normalizeMihomoRuleValues,
   serializeMihomoCondition,
+  changeMihomoConditionType,
   type MihomoConditionNode,
   type MihomoRuleType,
 } from '@/lib/mihomo-rules'
@@ -95,7 +96,12 @@ export function AddMihomoRuleDialog({
   ]
   function changeType(next: string) {
     setType(next)
-    if (['AND', 'OR', 'NOT'].includes(next)) setCondition(emptyCondition(next))
+    if (['AND', 'OR', 'NOT'].includes(next)) {
+      const currentValue = type === 'RULE-SET' ? providerName : value
+      setCondition(currentValue.trim() && !/[\r\n]/.test(currentValue)
+        ? changeMihomoConditionType({ type, value: currentValue }, next)
+        : emptyCondition(next))
+    }
   }
   function submit() {
     if (error) return

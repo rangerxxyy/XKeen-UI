@@ -331,3 +331,11 @@ test('routing payloads use the same target position as Mihomo core', () => {
   assert.equal(routing.setMihomoRuleOptions(raw, ['src']), 'RULE-SET,private,Proxy,future-option,src')
   assert.equal(routing.completeMihomoRoutingDraft('MATCH,DIRECT'), 'MATCH,DIRECT')
 })
+
+
+test('serializing a route from a leaf condition places flags after its destination', () => {
+  const node = routing.parseMihomoCondition('IP-CIDR,10.0.0.0/8,no-resolve')
+  assert.equal(routing.serializeMihomoRoutingCondition(node, 'Proxy'), 'IP-CIDR,10.0.0.0/8,Proxy,no-resolve')
+  const logical = routing.changeMihomoConditionType(node, 'NOT')
+  assert.equal(routing.serializeMihomoRoutingCondition(logical, 'DIRECT'), 'NOT,((IP-CIDR,10.0.0.0/8,no-resolve)),DIRECT')
+})

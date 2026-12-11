@@ -10,6 +10,9 @@ import {
 } from 'react'
 import { IconPlus, IconListDetails } from '@tabler/icons-react'
 import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Empty, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -25,7 +28,8 @@ import {
   completeMihomoRoutingDraft,
   describeMihomoRoutingRule,
   parseMihomoCondition,
-  serializeMihomoCondition,
+  serializeMihomoRoutingCondition,
+  changeMihomoConditionType,
   getMihomoRuleOptions,
   type MihomoConditionNode,
 } from '@/lib/mihomo-rules'
@@ -48,7 +52,7 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
   const scrollRef = useRef<HTMLDivElement>(null)
   const pendingRef = useRef<HTMLDivElement>(null)
   const [newRule, setNewRule] = useState<string | null>(null)
-  const [draft, setDraft] = useState<{ index: number; raw: string; logical?: MihomoConditionNode } | null>(null)
+  const [draft, setDraft] = useState<{ index: number; raw: string; snapshot: string; logical?: MihomoConditionNode } | null>(null)
   const [draftValue, setDraftValue] = useState('')
   useEffect(() => {
     if (newRule !== null) pendingRef.current?.scrollIntoView({ block: 'nearest' })
@@ -71,59 +75,69 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
     editorRef.current.replaceAll(next)
     if (file) editorRef.current.validate(file)
   }
-  const attempt = (action: () => string, message: string) => {
+  const attempt = (action: () => string) => {
     try {
       write(action())
-      showToast(`${message}. Нажмите «Применить»`)
+      return true
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Не удалось изменить правило', 'error')
+      return false
     }
   }
   useEffect(() => () => cleanupDragRef.current?.(), [])
   const openEdit = (index: number, raw: string, type?: string) => {
     const rule = describeMihomoRoutingRule(raw)
+    let logical: MihomoConditionNode | undefined
     try {
-      const logical = type
-        ? emptyCondition(type)
-        : ['AND', 'OR', 'NOT'].includes(rule.type)
-          ? parseMihomoCondition(`${rule.type},${rule.matcher}`)
-          : undefined
-      setDraft({ index, raw, logical })
-      setDraftValue(raw)
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Не удалось разобрать условие', 'error')
+      if (['AND', 'OR', 'NOT'].includes(rule.type)) {
+        logical = parseMihomoCondition(`${rule.type},${rule.matcher}`)
+      } else if (type && rule.matcher && !['MATCH', 'SUB-RULE'].includes(rule.type)) {
+        logical = parseMihomoCondition([rule.type, rule.matcher, ...getMihomoRuleOptions(raw)].join(','))
+      }
+      if (type) logical = logical ? changeMihomoConditionType(logical, type) : emptyCondition(type)
+    } catch {
+      // Rules from newer cores or complex syntax remain editable as raw text.
+      if (type) logical = emptyCondition(type)
     }
+    setDraft({ index, raw, snapshot: getContent(), logical })
+    setDraftValue(raw)
   }
   let draftError = ''
   let nextRaw = draftValue.trim()
   if (draft?.logical) {
     try {
       const rule = describeMihomoRoutingRule(draft.raw)
-      nextRaw = [serializeMihomoCondition(draft.logical), rule.target, ...getMihomoRuleOptions(draft.raw)].join(',')
+      nextRaw = serializeMihomoRoutingCondition(draft.logical, rule.target)
     } catch (error) {
       draftError = error instanceof Error ? error.message : 'Заполните условия'
     }
   } else if (!nextRaw || /[\r\n]/.test(nextRaw)) draftError = 'Введите одно правило в одну строку'
+
   const saveDraft = () => {
     if (!draft || draftError) return
-    if (draft.index < 0) updateNewRule(nextRaw)
-    else attempt(() => updateMihomoRoutingRule(getContent(), draft.index, nextRaw), 'Правило обновлено')
+    if (getContent() !== draft.snapshot || (draft.index < 0 && newRule !== draft.raw)) {
+      showToast('Конфигурация изменилась. Откройте правило заново', 'error')
+      return
+    }
+    if (draft.index < 0) setNewRule(nextRaw)
+    else if (!attempt(() => updateMihomoRoutingRule(draft.snapshot, draft.index, nextRaw))) return
     setDraft(null)
   }
-  const updateNewRule = (raw: string) => {
-    const rule = describeMihomoRoutingRule(raw)
-    if (rule.matcher && rule.target) {
-      try {
-        const validated = completeMihomoRoutingDraft(raw)
-        const currentRules = getMihomoRoutingRules(getContent())
-        const target = describeMihomoRoutingRule(validated).target
-        write(insertMihomoRoutingRuleAt(getContent(), getMihomoRuleInsertionIndex(currentRules, target), validated))
-        setNewRule(null)
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Проверьте правило', 'error')
-      }
-    } else setNewRule(raw)
+
+  let pendingRule: string | null = null
+  if (newRule !== null) {
+    try { pendingRule = completeMihomoRoutingDraft(newRule) } catch { /* Incomplete draft stays outside YAML. */ }
   }
+
+  const insertPendingRule = () => {
+    if (!pendingRule) return
+    const current = getContent()
+    const target = describeMihomoRoutingRule(pendingRule).target
+    if (attempt(() => insertMihomoRoutingRuleAt(current, getMihomoRuleInsertionIndex(getMihomoRoutingRules(current), target), pendingRule!))) {
+      setNewRule(null)
+    }
+  }
+
   const startDrag = (event: ReactMouseEvent | ReactTouchEvent, fromIndex: number) => {
     if (event.cancelable) event.preventDefault()
     cleanupDragRef.current?.()
@@ -177,7 +191,7 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
         return
       }
       const nextOrder = order
-      attempt(() => reorderMihomoRoutingRules(initialContent, nextOrder), 'Порядок правил обновлён')
+      attempt(() => reorderMihomoRoutingRules(initialContent, nextOrder))
     }
     cleanupDragRef.current = cleanup
     document.addEventListener('mousemove', onMove)
@@ -189,9 +203,9 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
 
   const pending =
     newRule !== null ? (
-      <div ref={pendingRef} className="border-chart-2 space-y-2 rounded-lg border border-dashed p-2">
+      <div ref={pendingRef} className="flex flex-col gap-2">
         <p className="text-muted-foreground px-1 text-xs">
-          Новое правило · заполните значение и маршрут. До заполнения в YAML не добавляется.
+          Новое правило будет записано в черновик после нажатия «Добавить».
         </p>
         <MihomoRoutingRuleRow
           raw={newRule}
@@ -202,23 +216,27 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
           dragging={false}
           draft
           onDragStart={() => {}}
-          onChange={updateNewRule}
+          onChange={setNewRule}
           onTargetChange={(target) => {
             const r = describeMihomoRoutingRule(newRule)
-            updateNewRule([r.type, r.matcher, target].join(','))
+            setNewRule(r.type === 'MATCH' ? `MATCH,${target}` : [r.type, r.matcher, target, ...getMihomoRuleOptions(newRule)].join(','))
           }}
           onEdit={() => openEdit(-1, newRule)}
           onConstruct={(type) => openEdit(-1, newRule, type)}
           onDelete={() => setNewRule(null)}
           onError={(message) => showToast(message, 'error')}
         />
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setNewRule(null)}>Отмена</Button>
+          <Button disabled={!pendingRule} onClick={insertPendingRule}>Добавить</Button>
+        </div>
       </div>
     ) : null
   return (
-    <div className="absolute inset-0 flex min-h-0 flex-col gap-3 font-sans text-sm">
+    <div className="absolute inset-0 flex min-h-0 min-w-0 flex-col gap-3">
       <div ref={scrollRef} className="flex min-h-0 flex-1 scrollbar-thin flex-col gap-2 overflow-y-auto pb-1">
         {error ? (
-          <div className="text-destructive rounded-lg border p-3">{error}</div>
+          <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
         ) : (
           <>
             {(dragRuleOrder ?? rules.map((_, index) => index)).map((index, position) => (
@@ -237,13 +255,13 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
                     icons={options.groupIcons}
                     dragging={draggingIndex === position}
                     onDragStart={(event) => startDrag(event, position)}
-                    onChange={(raw) => attempt(() => updateMihomoRoutingRule(getContent(), index, raw), 'Правило обновлено')}
+                    onChange={(raw) => attempt(() => updateMihomoRoutingRule(getContent(), index, raw))}
                     onTargetChange={(target) =>
-                      attempt(() => updateMihomoRoutingRuleTargets(getContent(), [index], target), 'Маршрут обновлён')
+                      attempt(() => updateMihomoRoutingRuleTargets(getContent(), [index], target))
                     }
                     onEdit={() => openEdit(index, rules[index])}
                     onConstruct={(type) => openEdit(index, rules[index], type)}
-                    onDelete={() => attempt(() => deleteMihomoRoutingRule(getContent(), index), 'Правило удалено')}
+                    onDelete={() => attempt(() => deleteMihomoRoutingRule(getContent(), index))}
                     onError={(message) => showToast(message, 'error')}
                   />
                 </div>
@@ -251,18 +269,18 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
             ))}
             {insertionIndex === rules.length && pending}
             {rules.length === 0 && !pending && (
-              <p className="text-muted-foreground rounded-lg border p-5 text-center">Правил маршрутизации пока нет</p>
+              <Empty><EmptyHeader><EmptyTitle>Правил маршрутизации пока нет</EmptyTitle></EmptyHeader></Empty>
             )}
           </>
         )}
       </div>
       <div className="flex shrink-0 flex-wrap gap-2 pt-1">
         <Button variant="outline" disabled={!!error || newRule !== null} onClick={() => setNewRule('DOMAIN-SUFFIX,,')}>
-          <IconPlus size={17} />
+          <IconPlus data-icon="inline-start" />
           Добавить правило
         </Button>
         <Button variant="outline" disabled={!!error} onClick={onAddRule}>
-          <IconListDetails size={17} />
+          <IconListDetails data-icon="inline-start" />
           Конструктор правил
         </Button>
       </div>
@@ -272,28 +290,33 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
           if (!open) setDraft(null)
         }}
       >
-        <DialogContent className="max-h-[90dvh] max-w-3xl overflow-y-auto">
+        <DialogContent className="flex max-h-[90dvh] min-w-0 flex-col gap-4 sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>
               {draft?.logical ? 'Конструктор условий' : 'Изменить правило'}
               {draft && draft.index >= 0 ? ` #${draft.index + 1}` : ''}
             </DialogTitle>
           </DialogHeader>
-          {draft?.logical ? (
-            <ConditionEditor node={draft.logical} providers={providers} onChange={(logical) => setDraft({ ...draft, logical })} />
-          ) : (
-            <Textarea
-              aria-label="Правило Mihomo"
-              value={draftValue}
-              onChange={(event) => setDraftValue(event.target.value)}
-              className="min-h-28 font-mono text-sm"
-            />
-          )}
-          {draftError ? (
-            <p className="text-destructive text-sm">{draftError}</p>
-          ) : (
-            <pre className="bg-muted/40 overflow-x-auto rounded-lg border p-3 text-xs whitespace-pre-wrap">{nextRaw}</pre>
-          )}
+          <FieldGroup className="min-h-0 min-w-0 gap-4 overflow-y-auto">
+            {draft?.logical ? (
+              <>
+                <ConditionEditor node={draft.logical} providers={providers} onChange={(logical) => setDraft({ ...draft, logical })} />
+                <Button variant="outline" disabled={!!draftError} onClick={() => {
+                  setDraftValue(nextRaw)
+                  setDraft({ ...draft, logical: undefined })
+                }}>Исходная строка</Button>
+              </>
+            ) : (
+              <Field data-invalid={!!draftError}>
+                <FieldLabel htmlFor="mihomo-raw-rule">Правило Mihomo</FieldLabel>
+                <Textarea id="mihomo-raw-rule" aria-invalid={!!draftError} value={draftValue} onChange={(event) => setDraftValue(event.target.value)} />
+              </Field>
+            )}
+            <Field data-invalid={!!draftError}>
+              <FieldLabel>Предпросмотр</FieldLabel>
+              {draftError ? <FieldError>{draftError}</FieldError> : <pre className="min-w-0 overflow-x-auto whitespace-pre-wrap break-words">{nextRaw}</pre>}
+            </Field>
+          </FieldGroup>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDraft(null)}>
               Отмена

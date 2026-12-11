@@ -927,7 +927,6 @@ export function ConfigPanel({
   )
 
   const isMihomo = isCoreMihomo && (!!activeClashApiPort || !!activeClashApiUnix)
-  const isMihomoRoutingGui = isMihomo && isMihomoMainConfig && currentPanel === 'config' && mihomoConfigSection === 'routing'
   useEffect(() => {
     if (isMihomo && activeConfig && !isMihomoMainConfig) setMihomoConfigSection('editor')
   }, [isMihomo, activeConfig?.file, isMihomoMainConfig])
@@ -1212,7 +1211,7 @@ export function ConfigPanel({
           </div>
 
           {(!isMihomo || currentPanel === 'config') && (
-            <div className={cn('flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 sm:px-4', 'pb-3 sm:pb-4')}>
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 pb-3 sm:px-4 sm:pb-4">
               <div className="min-w-0 text-xs">
                 {isConfigsLoading ? (
                   <Skeleton className="h-4 w-30" />
@@ -1230,12 +1229,7 @@ export function ConfigPanel({
                   </span>
                 ) : null}
               </div>
-              <div
-                className={cn(
-                  'flex flex-wrap items-center gap-1.5',
-                  isMihomoRoutingGui && 'grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:gap-1.5 [&>button]:w-full sm:[&>button]:w-auto'
-                )}
-              >
+              <div className="flex flex-wrap items-center gap-1.5">
                 {isConfigsLoading ? (
                   <div className="flex gap-1.5">
                     {[120, 117, 96, 100].map((w) => (
@@ -1276,7 +1270,7 @@ export function ConfigPanel({
                         render={
                           <Button variant="outline" disabled={!canFormat} onClick={() => editorRef.current?.format()}>
                             <IconCode data-icon="inline-start" />{' '}
-                            <span className={cn('hidden sm:inline', isMihomoRoutingGui && 'inline')}>Формат</span>
+                            <span className="hidden sm:inline">Формат</span>
                           </Button>
                         }
                       />
@@ -1289,7 +1283,7 @@ export function ConfigPanel({
                         render={
                           <Button variant="outline">
                             <IconDotsFilled data-icon="inline-start" />{' '}
-                            <span className={cn('hidden sm:inline', isMihomoRoutingGui && 'inline')}>Утилиты</span>
+                            <span className="hidden sm:inline">Утилиты</span>
                           </Button>
                         }
                       />

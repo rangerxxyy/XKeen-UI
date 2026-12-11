@@ -54,7 +54,7 @@ export function MihomoRoutingRuleRow({ draft = false, onConstruct, raw, index, t
 
   function edit(nextType: string, nextValue: string) {
     try {
-      if (['AND', 'OR', 'NOT'].includes(nextType)) {
+      if (nextType !== type || logical) {
         onConstruct(nextType)
         return
       }

@@ -91,7 +91,7 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
     try {
       if (['AND', 'OR', 'NOT'].includes(rule.type)) {
         logical = parseMihomoCondition(`${rule.type},${rule.matcher}`)
-      } else if (type && rule.matcher && !['MATCH', 'SUB-RULE'].includes(rule.type)) {
+      } else if (rule.matcher && !['MATCH', 'SUB-RULE'].includes(rule.type)) {
         logical = parseMihomoCondition([rule.type, rule.matcher, ...getMihomoRuleOptions(raw)].join(','))
       }
       if (type) logical = logical ? changeMihomoConditionType(logical, type) : emptyCondition(type)
@@ -130,10 +130,11 @@ export function MihomoRouting({ content, file, editorRef, onAddRule, showToast }
   }
 
   const insertPendingRule = () => {
-    if (!pendingRule) return
+    const validated = pendingRule
+    if (!validated) return
     const current = getContent()
-    const target = describeMihomoRoutingRule(pendingRule).target
-    if (attempt(() => insertMihomoRoutingRuleAt(current, getMihomoRuleInsertionIndex(getMihomoRoutingRules(current), target), pendingRule!))) {
+    const target = describeMihomoRoutingRule(validated).target
+    if (attempt(() => insertMihomoRoutingRuleAt(current, getMihomoRuleInsertionIndex(getMihomoRoutingRules(current), target), validated))) {
       setNewRule(null)
     }
   }

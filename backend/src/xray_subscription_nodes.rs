@@ -293,6 +293,7 @@ pub fn migrate_split_identities(
         }
     }
     let incoming = subscription_identities(downloaded, &matching_tags)?;
+    let incoming_ids: BTreeSet<_> = incoming.values().collect();
     for old in installed.iter().filter(|node| !is_service_outbound(node)) {
         let Some(base) = stable_identity(old) else { continue };
         let Some(tag) = old["tag"].as_str() else { continue };
@@ -309,7 +310,7 @@ pub fn migrate_split_identities(
             };
             identity.clone()
         };
-        if incoming.values().any(|identity| identity == &old_identity) {
+        if incoming_ids.contains(&old_identity) {
             continue;
         }
 
@@ -432,16 +433,11 @@ pub fn reconcile(
             }
         }
     }
-    let keep_tag =
-        |tag: &str| !by_tag.get(tag).is_some_and(|node| is_service_outbound(node)) || available.contains(tag);
-    let skip_excluded = |tag: &str, identity: &str| {
-        !by_tag.get(tag).is_some_and(|node| is_service_outbound(node)) && is_excluded(tag, identity)
-    };
     let mut planned = BTreeMap::new();
     let mut occupied = reserved.clone();
     for (provider_tag, identity) in provider_to_identity
         .iter()
-        .filter(|(tag, identity)| keep_tag(tag) && !skip_excluded(tag, identity))
+        .filter(|(tag, _)| available.contains(tag.as_str()))
     {
         if let Some(tag) = known_tags.get(identity).or_else(|| known_tags.get(provider_tag)) {
             if !occupied.insert(tag.clone()) {
@@ -452,7 +448,7 @@ pub fn reconcile(
     }
     for (provider_tag, identity) in provider_to_identity
         .iter()
-        .filter(|(tag, identity)| keep_tag(tag) && !skip_excluded(tag, identity))
+        .filter(|(tag, _)| available.contains(tag.as_str()))
     {
         if planned.contains_key(identity) {
             continue;

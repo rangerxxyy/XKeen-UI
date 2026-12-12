@@ -78,10 +78,17 @@ impl SubscriptionFiles {
     }
 
     pub async fn restore_files(&self, journal: &Journal) -> io::Result<()> {
-        for (path, previous) in [
-            (&self.config, &journal.previous_config),
-            (&self.metadata, &journal.previous_metadata),
+        self.restore_written(journal, true, true).await
+    }
+
+    pub async fn restore_written(&self, journal: &Journal, config: bool, metadata: bool) -> io::Result<()> {
+        for (path, previous, written) in [
+            (&self.config, &journal.previous_config, config),
+            (&self.metadata, &journal.previous_metadata, metadata),
         ] {
+            if !written {
+                continue;
+            }
             match previous {
                 Some(content) => write_atomic(path, content).await?,
                 None => remove_if_present(path).await?,

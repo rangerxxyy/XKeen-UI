@@ -69,10 +69,6 @@ struct Saved {
     validators: Validators,
 }
 
-fn files(id: &str) -> SubscriptionFiles {
-    files_in(Path::new(XRAY_CONF_DIR), Path::new(STORE), id)
-}
-
 fn valid_config_name(name: &str) -> bool {
     name == "04_subscription_tail.json"
         || name
@@ -165,7 +161,7 @@ async fn record_manual_xray_stop_in(config_dir: &Path, store: &Path) -> Result<(
         if !valid_id(id) {
             continue;
         }
-        let paths = files_in(config_dir, store, id);
+        let paths = paths_for_config(config_dir, store, id, None);
         if let Some(mut journal) = paths
             .read_journal()
             .await
@@ -538,16 +534,16 @@ pub async fn scheduler(state: AppState) {
         let Ok(records) = read_all().await else { continue };
         for id in due_ids(records, now()) {
             let _guard = UPDATE.lock().await;
+            // A cancelled manual request between ticks or due items may have
+            // left a journal for a different subscription.
+            if recover().await.is_err() {
+                break;
+            }
             // Another request may have edited, removed, or refreshed this subscription.
             if let Ok(current) = read_saved(&id).await
                 && is_due(&current, now())
             {
-                if refresh_saved(Some(&state), current).await.is_err()
-                    && !matches!(fs::try_exists(Path::new(STORE).join(format!("{id}.journal"))).await, Ok(false))
-                {
-                    // Do not update another subscription while recovery is pending.
-                    break;
-                }
+                let _ = refresh_saved(Some(&state), current).await;
             }
         }
     }
@@ -609,12 +605,20 @@ async fn recover() -> Result<(), String> {
     let _writer = CONFIG_WRITER.lock().await;
     let mut restored = Vec::new();
     for id in ids {
-        let paths = files(&id);
+        let paths = paths_for_config(Path::new(XRAY_CONF_DIR), Path::new(STORE), &id, None);
         if let Some(journal) = paths
             .read_journal()
             .await
             .map_err(|_| format!("Повреждён журнал транзакции подписки {id}"))?
         {
+            // Older journals may only identify the file through saved metadata.
+            let paths = match journal.config_name.as_deref() {
+                Some(name) if valid_config_name(name) => {
+                    paths_for_config(Path::new(XRAY_CONF_DIR), Path::new(STORE), &id, Some(name))
+                }
+                Some(_) => return Err(format!("Некорректное имя файла в журнале подписки {id}")),
+                None => files_in(Path::new(XRAY_CONF_DIR), Path::new(STORE), &id),
+            };
             restored.push((id, paths, journal));
         }
     }
@@ -634,22 +638,25 @@ async fn recover() -> Result<(), String> {
     }
     let mut cleanup_error = None;
     for (id, paths, mut journal) in restored {
-        if let Err(error) = paths.commit().await {
-            // The runtime has already been reconciled. If possible, persist
-            // that fact so a cleanup failure cannot trigger another restart.
-            if journal.was_running {
-                journal.was_running = false;
-                if let Err(error) = write_atomic(
-                    &paths.journal,
-                    &serde_json::to_string(&journal).map_err(|_| "Ошибка сохранения журнала")?,
-                ).await {
-                    log("WARN", format!("Не удалось отметить восстановление подписки {id}: {error}"));
-                }
-            }
+        if let Err(error) = finish_recovery(&paths, &mut journal).await {
             cleanup_error = Some(format!("Не удалось завершить восстановление подписки {id}: {error}"));
         }
     }
     cleanup_error.map_or(Ok(()), Err)
+}
+
+async fn finish_recovery(
+    paths: &SubscriptionFiles, journal: &mut crate::xray_subscription_transaction::Journal,
+) -> std::io::Result<()> {
+    let result = paths.commit().await;
+    if result.is_err() && journal.was_running {
+        // Cleanup can be retried without repeating a completed runtime rollback.
+        journal.was_running = false;
+        if let Err(error) = write_atomic(&paths.journal, &serde_json::to_string(journal)?).await {
+            log("WARN", format!("Не удалось отметить восстановление {}: {error}", paths.journal.display()));
+        }
+    }
+    result
 }
 
 fn should_log_recovery_error(last_error: &mut Option<String>, current_error: &str) -> bool {
@@ -838,7 +845,7 @@ async fn restart_xray_verified() -> Result<(), String> {
 const SUBSCRIPTION_API_LISTEN: &str = "@xkeen-ui-subscriptions-api";
 const SUBSCRIPTION_API_SERVER: &str = "unix-abstract:xkeen-ui-subscriptions-api";
 
-async fn subscription_api(args: &[&str], input: Option<&str>) -> Result<String, String> {
+async fn subscription_api(args: &[&str], input: Option<(&str, &mut bool)>) -> Result<String, String> {
     use std::process::Stdio;
 
     let output = tokio::time::timeout(Duration::from_secs(8), async {
@@ -853,7 +860,9 @@ async fn subscription_api(args: &[&str], input: Option<&str>) -> Result<String, 
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = command.spawn()?;
-        if let Some(input) = input {
+        if let Some((input, attempted)) = input {
+            // Only a spawned mutation client could have reached HandlerService.
+            *attempted = true;
             let mut stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("Xray API stdin unavailable"))?;
             let write = async move {
                 stdin.write_all(input.as_bytes()).await?;
@@ -896,19 +905,14 @@ fn configured_subscription_api(files: &[ConfigReq]) -> Result<Option<bool>, Stri
     Ok(None)
 }
 
-// Return (available in the existing runtime, newly created file).
-async fn ensure_subscription_api() -> Result<(bool, bool), String> {
-    let dir = Path::new(XRAY_CONF_DIR);
-    let path = dir.join("00_api.json");
-    let mut files = crate::configs::read_xray_validation_files(dir, Path::new("")).await?;
-    if let Some(configured) = configured_subscription_api(&files)? {
-        return Ok((configured, false));
-    }
+// Include provisioning in the same validation as the planned subscription.
+async fn plan_subscription_api(files: &mut Vec<ConfigReq>) -> Result<Option<String>, String> {
+    let path = Path::new(XRAY_CONF_DIR).join("00_api.json");
     if fs::try_exists(&path)
         .await
         .map_err(|_| "Не удалось проверить файл Xray API")?
     {
-        return Ok((false, false));
+        return Ok(None);
     }
     let content =
         json!({"api":{"tag":"xkeen-subscriptions-api","listen":SUBSCRIPTION_API_LISTEN,"services":["HandlerService"]}})
@@ -917,12 +921,7 @@ async fn ensure_subscription_api() -> Result<(bool, bool), String> {
         file: path.to_string_lossy().into_owned(),
         content: content.clone(),
     });
-    validate_core(&files).await?;
-    write_atomic(&path, &content)
-        .await
-        .map_err(|_| "Не удалось создать 00_api.json")?;
-    // A newly written API file is not active until Xray reloads it.
-    Ok((false, true))
+    Ok(Some(content))
 }
 
 async fn runtime_outbound_tags() -> Result<BTreeSet<String>, String> {
@@ -1016,12 +1015,12 @@ async fn update_runtime_outbounds(
             // Pass JSON over stdin rather than interpreting provider tags as
             // CLI arguments (rmo also accepts paths and URLs).
             let nodes: Vec<_> = removed.iter().map(|tag| json!({"tag": tag})).collect();
-            attempted = true;
-            subscription_api(&["rmo", "stdin:"], Some(&json!({"outbounds": nodes}).to_string())).await?;
+            let input = json!({"outbounds": nodes}).to_string();
+            subscription_api(&["rmo", "stdin:"], Some((&input, &mut attempted))).await?;
         }
         if !added.is_empty() {
-            attempted = true;
-            subscription_api(&["ado", "stdin:"], Some(&json!({"outbounds": added}).to_string())).await?;
+            let input = json!({"outbounds": added}).to_string();
+            subscription_api(&["ado", "stdin:"], Some((&input, &mut attempted))).await?;
         }
         if runtime_outbound_tags().await? != expected {
             return Err("Xray API вернул неожиданный список Outbounds".into());
@@ -1181,18 +1180,29 @@ where
             file: paths.config.to_string_lossy().into_owned(),
             content: validation_content.clone(),
         });
+    }
+    let mut api_content = None;
+    let use_api = if hot_apply_safe {
+        match configured_subscription_api(&others)? {
+            Some(configured) => configured,
+            None => {
+                api_content = plan_subscription_api(&mut others).await?;
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if changed || running {
         validate_core(&others)
             .await
             .map_err(|_| "Xray отклонил конфигурацию подписки")?;
     }
-    fs::create_dir_all(paths.metadata.parent().ok_or("Каталог подписок недоступен")?)
-        .await
-        .map_err(|_| "Ошибка создания каталога подписок")?;
-    let configured_api = if hot_apply_safe {
-        configured_subscription_api(&others)?
-    } else {
-        Some(false)
-    };
+    if saved.last_success.is_none() {
+        fs::create_dir_all(paths.metadata.parent().ok_or("Каталог подписок недоступен")?)
+            .await
+            .map_err(|_| "Ошибка создания каталога подписок")?;
+    }
     let journal = if changed || running {
         Some(
             paths
@@ -1205,19 +1215,20 @@ where
     };
     let mut runtime_attempted = false;
     let mut api_created = false;
+    let mut config_written = false;
+    let mut metadata_written = false;
     let applied = async {
-        let use_api = match configured_api {
-            Some(configured) => configured,
-            None => {
-                let (available, created) = ensure_subscription_api().await?;
-                api_created = created;
-                available
-            }
-        };
+        if let Some(api) = &api_content {
+            write_atomic(&config_dir.join("00_api.json"), api)
+                .await
+                .map_err(|_| "Не удалось создать 00_api.json")?;
+            api_created = true;
+        }
         if let Some(content) = &content {
             write_atomic(&paths.config, content)
                 .await
                 .map_err(|_| "Ошибка записи конфигурации")?;
+            config_written = true;
         }
         if running && is_running() {
             match apply_runtime_change(
@@ -1254,6 +1265,7 @@ where
         )
         .await
         .map_err(|_| "Ошибка записи настроек")?;
+        metadata_written = true;
         if journal.is_some() {
             paths.commit().await.map_err(|_| "Ошибка завершения обновления")?;
         }
@@ -1266,15 +1278,15 @@ where
         {
             log("WARN", format!("Не удалось удалить неприменённый 00_api.json: {cleanup}"));
         }
-        if let Some(journal) = &journal {
+        if let Some(mut journal) = journal {
             paths
-                .restore_files(journal)
+                .restore_written(&journal, config_written, metadata_written)
                 .await
                 .map_err(|_| "Ошибка восстановления предыдущей конфигурации")?;
             if runtime_attempted {
                 restart().await.map_err(|_| "Ошибка восстановления Xray")?;
             }
-            paths.commit().await.map_err(|_| "Ошибка завершения восстановления")?;
+            finish_recovery(&paths, &mut journal).await.map_err(|_| "Ошибка завершения восстановления")?;
         }
         return Err(error);
     }

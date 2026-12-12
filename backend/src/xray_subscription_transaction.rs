@@ -37,8 +37,13 @@ pub async fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     options.mode(0o600);
     // Each subscription transaction holds the same writer lock, so the only
     // pending file can be a leftover from an interrupted write.
-    remove_if_present(&temporary).await?;
-    let mut file = options.open(&temporary).await?;
+    let mut file = match options.open(&temporary).await {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            remove_if_present(&temporary).await?;
+            options.open(&temporary).await?
+        }
+        result => result?,
+    };
     file.write_all(content.as_bytes()).await?;
     file.flush().await?;
     drop(file);

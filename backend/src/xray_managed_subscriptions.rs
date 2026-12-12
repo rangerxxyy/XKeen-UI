@@ -1410,17 +1410,17 @@ async fn delete_saved(paths: &SubscriptionFiles) -> Result<(), String> {
     // Deletion is file-only. A cancelled request must restore both files
     // before another subscription can reuse the released name.
     let journal = paths.prepare(false, previous, None).await.map_err(|_| "Не удалось создать журнал удаления")?;
-    let result = async {
-        remove_if_present(&paths.config).await?;
-        remove_if_present(&paths.metadata).await?;
-        paths.commit().await
-    }.await;
-    if result.is_err() {
-        paths.restore_files(&journal).await.map_err(|_| "Не удалось восстановить подписку")?;
-        paths.commit().await.map_err(|_| "Не удалось завершить восстановление подписки")?;
-        return Err("Не удалось удалить подписку".into());
+    let config_removed = remove_if_present(&paths.config).await.is_ok();
+    let metadata_removed = config_removed && remove_if_present(&paths.metadata).await.is_ok();
+    if metadata_removed && paths.commit().await.is_ok() {
+        return Ok(());
     }
-    Ok(())
+    paths
+        .restore_written(&journal, config_removed, metadata_removed)
+        .await
+        .map_err(|_| "Не удалось восстановить подписку")?;
+    paths.commit().await.map_err(|_| "Не удалось завершить восстановление подписки")?;
+    Err("Не удалось удалить подписку".into())
 }
 
 #[derive(Default)]

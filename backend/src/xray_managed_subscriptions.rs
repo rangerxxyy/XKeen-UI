@@ -111,7 +111,8 @@ fn paths_for_config(config_dir: &Path, store: &Path, id: &str, name: Option<&str
 }
 
 pub(crate) fn owns_config(file: &Path) -> bool {
-    owned_configs(Path::new(STORE), Path::new(XRAY_CONF_DIR)).contains(file)
+    file.file_name().and_then(|name| name.to_str()).is_some_and(valid_config_name)
+        && owned_configs(Path::new(STORE), Path::new(XRAY_CONF_DIR)).contains(file)
 }
 
 fn owned_configs(store: &Path, config_dir: &Path) -> BTreeSet<std::path::PathBuf> {
@@ -372,6 +373,12 @@ async fn edit(
         validate_settings(&settings)?;
         if same_download_settings(&saved.settings, &settings) && saved.hwid == hwid {
             settings.preview_revision = None;
+            if saved.settings.name == settings.name
+                && saved.settings.interval_seconds == settings.interval_seconds
+                && saved.settings.exclude_regex == settings.exclude_regex
+            {
+                return Ok(json!(saved));
+            }
             if saved.settings.interval_seconds != settings.interval_seconds {
                 saved.next_update = next_update(settings.interval_seconds);
             }
@@ -473,11 +480,11 @@ async fn refresh_inner(state: Option<&AppState>, id: &str) -> Json<Value> {
         return reply(Err(error));
     }
     reply(async {
-        refresh_saved(state, read_saved(id).await?).await
+        refresh_saved(state, read_saved(id).await?).await.map(|record| json!(record))
     }.await)
 }
 
-async fn refresh_saved(state: Option<&AppState>, mut saved: Saved) -> Result<Value, String> {
+async fn refresh_saved(state: Option<&AppState>, mut saved: Saved) -> Result<Saved, String> {
     saved.settings.preview_revision = None;
     let mut retry_seconds = 300;
     let result = async {
@@ -485,7 +492,7 @@ async fn refresh_saved(state: Option<&AppState>, mut saved: Saved) -> Result<Val
         update(state, saved.clone(), &mut retry_seconds).await
     }.await;
     match result {
-        Ok(record) => Ok(json!(record)),
+        Ok(record) => Ok(record),
         Err(error) => {
             let metadata = Path::new(STORE).join(format!("{}.json", saved.id));
             if matches!(fs::try_exists(metadata.with_extension("journal")).await, Ok(false)) {
@@ -1142,13 +1149,10 @@ where
         return Err("Не удалось разобрать Outbounds подписки".into());
     };
     dependencies.collect(&document);
-    let old_services: BTreeSet<_> = old_outbounds
+    let required_services = old_outbounds
         .iter()
         .filter(|node| is_service_outbound(node))
         .filter_map(|node| node["tag"].as_str())
-        .collect();
-    let required_services = old_services
-        .into_iter()
         .filter(|tag| dependencies.references(tag))
         .map(str::to_owned)
         .collect();

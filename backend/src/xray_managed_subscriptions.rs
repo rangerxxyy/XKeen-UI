@@ -628,6 +628,7 @@ async fn recover() -> Result<(), String> {
             .restore_files(journal)
             .await
             .map_err(|_| format!("Не удалось восстановить файлы подписки {id}"))?;
+        remove_created_api(Path::new(XRAY_CONF_DIR), journal.created_api.as_deref()).await?;
         restart_needed |= journal.was_running;
     }
     // A deliberate external stop must not be undone by recovery.
@@ -1206,7 +1207,7 @@ where
     let journal = if changed || running {
         Some(
             paths
-                .prepare(running, previous.clone())
+                .prepare(running, previous.clone(), api_content.clone())
                 .await
                 .map_err(|_| "Не удалось создать журнал обновления")?,
         )
@@ -1273,16 +1274,14 @@ where
     }
     .await;
     if let Err(error) = applied {
-        if api_created && !runtime_attempted
-            && let Err(cleanup) = remove_if_present(&config_dir.join("00_api.json")).await
-        {
-            log("WARN", format!("Не удалось удалить неприменённый 00_api.json: {cleanup}"));
-        }
         if let Some(mut journal) = journal {
             paths
                 .restore_written(&journal, config_written, metadata_written)
                 .await
                 .map_err(|_| "Ошибка восстановления предыдущей конфигурации")?;
+            if api_created {
+                remove_created_api(config_dir, journal.created_api.as_deref()).await?;
+            }
             if runtime_attempted {
                 restart().await.map_err(|_| "Ошибка восстановления Xray")?;
             }
@@ -1401,27 +1400,37 @@ where
     Ok(true)
 }
 
+async fn remove_created_api(config_dir: &Path, created: Option<&str>) -> Result<(), String> {
+    let Some(expected) = created else { return Ok(()) };
+    let path = config_dir.join("00_api.json");
+    // A user may have replaced the file since an interrupted transaction.
+    if read_optional(&path).await.map_err(|_| "Ошибка чтения 00_api.json")?.as_deref() == Some(expected) {
+        remove_if_present(&path).await.map_err(|_| "Не удалось удалить 00_api.json")?;
+    }
+    Ok(())
+}
+
 async fn delete_saved(paths: &SubscriptionFiles) -> Result<(), String> {
-    // Keep deletion file-only, but restore the config if deleting metadata
-    // fails. Otherwise the surviving subscription can recreate its file.
     let previous = read_optional(&paths.config)
         .await
         .map_err(|_| "Не удалось прочитать Outbounds подписки")?;
-    remove_if_present(&paths.config)
-        .await
-        .map_err(|_| "Не удалось удалить Outbounds подписки")?;
-    if remove_if_present(&paths.metadata).await.is_err() {
-        if let Some(content) = previous {
-            write_atomic(&paths.config, &content)
-                .await
-                .map_err(|_| "Не удалось восстановить Outbounds подписки")?;
-        }
+    if previous.is_none() {
+        // Only one unlink remains, so there is no intermediate state.
+        return remove_if_present(&paths.metadata).await.map_err(|_| "Не удалось удалить подписку".into());
+    }
+    // Deletion is file-only. A cancelled request must restore both files
+    // before another subscription can reuse the released name.
+    let journal = paths.prepare(false, previous, None).await.map_err(|_| "Не удалось создать журнал удаления")?;
+    let result = async {
+        remove_if_present(&paths.config).await?;
+        remove_if_present(&paths.metadata).await?;
+        paths.commit().await
+    }.await;
+    if result.is_err() {
+        paths.restore_files(&journal).await.map_err(|_| "Не удалось восстановить подписку")?;
+        paths.commit().await.map_err(|_| "Не удалось завершить восстановление подписки")?;
         return Err("Не удалось удалить подписку".into());
     }
-    // A stale journal would make the next recover() restore the subscription.
-    remove_if_present(&paths.journal)
-        .await
-        .map_err(|_| "Не удалось удалить журнал подписки")?;
     Ok(())
 }
 
@@ -1913,7 +1922,7 @@ mod tests {
         fs::create_dir_all(&store).await.unwrap();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let paths = files_in(&config, &store, &id);
-        paths.prepare(true, read_optional(&paths.config).await.unwrap()).await.unwrap();
+        paths.prepare(true, read_optional(&paths.config).await.unwrap(), None).await.unwrap();
 
         record_manual_xray_stop_in(&config, &store).await.unwrap();
         assert!(!paths.read_journal().await.unwrap().unwrap().was_running);
@@ -2376,7 +2385,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&paths.config).await.unwrap(), manual_content);
         let metadata_after_manual = fs::read_to_string(&paths.metadata).await.unwrap();
         fs::write(&paths.config, &unchanged_content).await.unwrap();
-        paths.prepare(false, read_optional(&paths.config).await.unwrap()).await.unwrap();
+        paths.prepare(false, read_optional(&paths.config).await.unwrap(), None).await.unwrap();
         let blocked = apply_downloaded(
             None,
             saved,

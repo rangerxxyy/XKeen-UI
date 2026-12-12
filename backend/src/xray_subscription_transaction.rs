@@ -11,6 +11,8 @@ pub struct Journal {
     pub previous_config: Option<String>,
     pub previous_metadata: Option<String>,
     pub was_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_api: Option<String>,
 }
 
 pub struct SubscriptionFiles {
@@ -52,7 +54,7 @@ pub(super) async fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 impl SubscriptionFiles {
-    pub async fn prepare(&self, was_running: bool, previous_config: Option<String>) -> io::Result<Journal> {
+    pub async fn prepare(&self, was_running: bool, previous_config: Option<String>, created_api: Option<String>) -> io::Result<Journal> {
         if fs::try_exists(&self.journal).await? {
             return Err(io::Error::other("Предыдущее обновление требует восстановления"));
         }
@@ -63,6 +65,7 @@ impl SubscriptionFiles {
                 .and_then(|name| name.to_str())
                 .map(str::to_owned),
             previous_config,
+            created_api,
             previous_metadata: read_optional(&self.metadata).await?,
             was_running,
         };
@@ -125,8 +128,8 @@ mod tests {
         write_atomic(&files.config, &large).await.unwrap();
         assert_eq!(fs::read_to_string(&files.config).await.unwrap(), large);
         write_atomic(&files.config, "old").await.unwrap();
-        files.prepare(true, read_optional(&files.config).await.unwrap()).await.unwrap();
-        assert!(files.prepare(false, None).await.is_err());
+        files.prepare(true, read_optional(&files.config).await.unwrap(), None).await.unwrap();
+        assert!(files.prepare(false, None, None).await.is_err());
         write_atomic(&files.config, "new").await.unwrap();
         write_atomic(&files.metadata, "metadata").await.unwrap();
         let journal = files.read_journal().await.unwrap().unwrap();

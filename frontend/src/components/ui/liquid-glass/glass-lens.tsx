@@ -102,13 +102,16 @@ function paintOptions(
     if (el instanceof HTMLCanvasElement || el.hasAttribute('data-glass-highlight')) return
     const st = getComputedStyle(el)
     if (st.display === 'none' || st.visibility === 'hidden') return
+    // A tab can have its own tint even when another option is selected.
+    const tint = st.getPropertyValue('--glass-label').trim()
+    const label = tint.toLowerCase() === 'currentcolor' ? st.color : tint
     const r = el.getBoundingClientRect()
     const x = r.left - o.left
     const y = r.top - o.top
     if (el instanceof SVGSVGElement) {
       if (r.width < 1 || r.height < 1) return
-      drawSvg(back, el, through(st.color), x, y, r.width, r.height, redraw)
-      drawSvg(front, el, selectedColor, x, y, r.width, r.height, redraw)
+      drawSvg(back, el, label || through(st.color), x, y, r.width, r.height, redraw)
+      drawSvg(front, el, label || selectedColor, x, y, r.width, r.height, redraw)
       return
     }
     if (st.display !== 'contents' && r.width > 1 && r.height > 1) {
@@ -139,8 +142,8 @@ function paintOptions(
         const raw = n.textContent.trim()
         const text = st.textTransform === 'uppercase' ? raw.toLocaleUpperCase(lang) : st.textTransform === 'lowercase' ? raw.toLocaleLowerCase(lang) : raw
         for (const [ctx, color] of [
-          [back, through(st.color)],
-          [front, selectedColor],
+          [back, label || through(st.color)],
+          [front, label || selectedColor],
         ] as const) {
           ctx.font = `${st.fontStyle} ${st.fontWeight} ${st.fontSize} ${st.fontFamily}`
           ctx.letterSpacing = st.letterSpacing === 'normal' ? '0px' : st.letterSpacing

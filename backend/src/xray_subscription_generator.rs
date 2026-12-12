@@ -133,10 +133,15 @@ fn parse_inner(body: &str) -> Result<Vec<serde_json::Value>, &'static str> {
                 let mut outbounds = Vec::new();
                 let mut merged_tags = BTreeSet::new();
                 let mut proxy_number = 0;
-                for value in values {
-                    let nodes = value["outbounds"].as_array().ok_or(invalid)?;
+                for mut value in values {
+                    let Value::Array(nodes) = value["outbounds"].take() else {
+                        return Err(invalid);
+                    };
+                    if outbounds.len() + nodes.len() > 1000 {
+                        return Err(invalid);
+                    }
                     let mut local_tags = BTreeSet::new();
-                    for node in nodes {
+                    for node in &nodes {
                         let tag = node
                             .get("tag")
                             .and_then(Value::as_str)
@@ -148,7 +153,7 @@ fn parse_inner(body: &str) -> Result<Vec<serde_json::Value>, &'static str> {
                     }
                     let mut renamed = std::collections::BTreeMap::new();
                     let remarks = value["remarks"].as_str().map(str::trim).filter(|name| !name.is_empty());
-                    for node in nodes {
+                    for node in &nodes {
                         let tag = node["tag"].as_str().ok_or(invalid)?;
                         let service = crate::xray_subscription_nodes::is_service_outbound(node);
                         let base = if service {
@@ -168,10 +173,9 @@ fn parse_inner(body: &str) -> Result<Vec<serde_json::Value>, &'static str> {
                             suffix += 1;
                         }
                         merged_tags.insert(candidate.clone());
-                        renamed.insert(tag, candidate);
+                        renamed.insert(tag.to_owned(), candidate);
                     }
-                    for node in nodes {
-                        let mut node = node.clone();
+                    for mut node in nodes {
                         let tag = node["tag"].as_str().ok_or(invalid)?;
                         node["tag"] = Value::String(renamed[tag].clone());
                         for path in crate::xray_subscription_nodes::OUTBOUND_REFERENCE_PATHS {
@@ -182,9 +186,6 @@ fn parse_inner(body: &str) -> Result<Vec<serde_json::Value>, &'static str> {
                             }
                         }
                         outbounds.push(node);
-                    }
-                    if outbounds.len() > 1000 {
-                        return Err(invalid);
                     }
                 }
                 outbounds
@@ -208,21 +209,17 @@ fn parse_inner(body: &str) -> Result<Vec<serde_json::Value>, &'static str> {
             .map(|value| serde_json::from_str(&value).map_err(|_| invalid))
             .collect::<Result<Vec<_>, _>>()?
     };
-    if is_json {
-        for node in &mut nodes {
-            crate::xray_subscription_nodes::migrate_vless_vnext(node)?;
-        }
-    }
-    if nodes.is_empty()
-        || nodes.len() > 1000
-        || nodes
-            .iter()
-            .any(|node| node.get("protocol").and_then(Value::as_str).is_none_or(str::is_empty))
-    {
+    if nodes.is_empty() || nodes.len() > 1000 {
         return Err(invalid);
     }
     let mut tags = BTreeSet::new();
-    for node in &nodes {
+    for node in &mut nodes {
+        if node.get("protocol").and_then(Value::as_str).is_none_or(str::is_empty) {
+            return Err(invalid);
+        }
+        if is_json {
+            crate::xray_subscription_nodes::migrate_vless_vnext(node)?;
+        }
         let tag = node
             .get("tag")
             .and_then(Value::as_str)

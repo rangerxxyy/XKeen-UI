@@ -684,7 +684,7 @@ async fn update(state: Option<&AppState>, mut saved: Saved, retry_seconds: &mut 
     } else {
         download_saved(&saved, retry_seconds).await?
     };
-    let preview_id = saved.settings.preview_revision.clone();
+    let preview_id = saved.settings.preview_revision.take();
     let writer = CONFIG_WRITER.lock().await;
     let mut paths = paths_for_config(Path::new(XRAY_CONF_DIR), Path::new(STORE), &saved.id, saved.config_name.as_deref());
     if saved.creation_preview_id.is_some() && saved.last_success.is_none() && saved.config_name.is_none() {
@@ -1178,6 +1178,7 @@ where
         .then(|| serde_json::to_string_pretty(&document))
         .transpose()
         .map_err(|_| "Ошибка формирования конфигурации")?;
+    drop(document);
     let hot_apply_safe = running
         && config_dir == Path::new(XRAY_CONF_DIR)
         && hot_apply_keeps_primary(&reserved, has_primary_outbound, &old_outbounds);
@@ -1201,13 +1202,14 @@ where
     validate_core(&others)
         .await
         .map_err(|_| "Xray отклонил конфигурацию подписки")?;
+    drop(others);
     if saved.last_success.is_none() {
         fs::create_dir_all(paths.metadata.parent().ok_or("Каталог подписок недоступен")?)
             .await
             .map_err(|_| "Ошибка создания каталога подписок")?;
     }
     let mut journal = paths
-        .prepare(running, previous.clone(), api_content.clone())
+        .prepare(running, previous, api_content)
         .await
         .map_err(|_| "Не удалось создать журнал обновления")?;
     let mut restart_on_rollback = false;
@@ -1215,7 +1217,7 @@ where
     let mut config_written = false;
     let mut metadata_written = false;
     let applied = async {
-        if let Some(api) = &api_content {
+        if let Some(api) = &journal.created_api {
             write_atomic(&config_dir.join("00_api.json"), api)
                 .await
                 .map_err(|_| "Не удалось создать 00_api.json")?;
@@ -1272,7 +1274,10 @@ where
             log("WARN", format!("Не удалось скрыть 00_api.json: {error}"));
         }
     }
-    let revision = content.map(|content| SubscriptionFileRevision { previous, content });
+    let revision = content.map(|content| SubscriptionFileRevision {
+        previous: journal.previous_config,
+        content,
+    });
     Ok(AppliedDownload { saved, revision })
 }
 

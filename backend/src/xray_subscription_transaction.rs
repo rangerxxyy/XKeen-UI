@@ -86,7 +86,10 @@ impl SubscriptionFiles {
     }
 
     pub async fn restore_files(&self, journal: &Journal) -> io::Result<()> {
-        self.restore_written(journal, true, true).await
+        // A retry after interrupted rollback or failed cleanup may already match.
+        let config = !matches!(read_optional(&self.config).await, Ok(value) if value == journal.previous_config);
+        let metadata = !matches!(read_optional(&self.metadata).await, Ok(value) if value == journal.previous_metadata);
+        self.restore_written(journal, config, metadata).await
     }
 
     pub async fn restore_written(&self, journal: &Journal, config: bool, metadata: bool) -> io::Result<()> {

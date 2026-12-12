@@ -1320,34 +1320,22 @@ where
 async fn other_configs(
     config_dir: &Path, excluded: &Path,
 ) -> Result<(Vec<ConfigReq>, BTreeSet<String>, OutboundDependencies, bool), String> {
-    let mut cfg = fs::read_dir(config_dir).await.map_err(|_| "Каталог Xray недоступен")?;
-    let mut others = Vec::new();
+    let mut others = crate::configs::read_xray_validation_files(config_dir, excluded)
+        .await
+        .map_err(|_| "Ошибка чтения конфигурации Xray")?;
     let mut reserved = BTreeSet::new();
     let mut dependencies = OutboundDependencies::default();
     let mut has_primary_outbound = false;
-    let owned = owned_configs(Path::new(STORE), config_dir);
-    while let Some(entry) = cfg.next_entry().await.map_err(|_| "Ошибка чтения конфигурации Xray")?
-    {
-        let path = entry.path();
-        if path == excluded
-            || !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("jsonc"))
-        {
-            continue;
-        }
-        let content = fs::read_to_string(&path)
-            .await
-            .map_err(|_| "Ошибка чтения файла Xray")?;
-        let document =
-            parse_xray_json(&content).map_err(|_| "Для безопасного обновления необходим разбор всех файлов Xray")?;
+    for file in &mut others {
+        let document = parse_xray_json(&file.content)
+            .map_err(|_| "Для безопасного обновления необходим разбор всех файлов Xray")?;
         if let Some(outbounds) = document["outbounds"].as_array() {
-            let is_tail = path
+            // All managed names already end in _tail.json.
+            let is_tail = Path::new(&file.file)
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.to_ascii_lowercase().contains("tail"));
-            if !owned.contains(&path) && !is_tail && !outbounds.is_empty() {
+            if !is_tail && !outbounds.is_empty() {
                 has_primary_outbound = true;
             }
             reserved.extend(
@@ -1357,10 +1345,7 @@ async fn other_configs(
             );
         }
         dependencies.collect(&document);
-        others.push(ConfigReq {
-            file: path.to_string_lossy().into_owned(),
-            content: document.to_string(),
-        });
+        file.content = document.to_string();
     }
     Ok((others, reserved, dependencies, has_primary_outbound))
 }

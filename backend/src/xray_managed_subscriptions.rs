@@ -1088,8 +1088,7 @@ where
     // Creation is file-only. A later refresh must install the file's nodes
     // even if the provider has not changed them and the same core is running.
     let apply_runtime = saved.creation_preview_id.is_none() || saved.last_success.is_some();
-    let pending = saved.pending_runtime_pid.is_some_and(|pid| running_pid() == Some(pid));
-    let is_running = || running_pid().is_some();
+    let pending_pid = saved.pending_runtime_pid;
     let previous = read_optional(&paths.config)
         .await
         .map_err(|_| "Не удалось прочитать Outbounds подписки")?;
@@ -1097,7 +1096,7 @@ where
         if previous.is_none() {
             return Err("Файл подписки отсутствует; повторите обновление".into());
         }
-        if pending {
+        if pending_pid.is_some_and(|pid| running_pid() == Some(pid)) {
             return Err("Необходимо загрузить Outbounds для применения подписки".into());
         }
         saved.pending_runtime_pid = None;
@@ -1150,8 +1149,9 @@ where
     // Provider-only reordering should not rewrite files or create history.
     let changed = previous.is_none()
         || (planned != old_outbounds && !same_outbounds_ignoring_order(&old_outbounds, &planned));
-    let runtime_pid = if !apply_runtime || changed || pending { running_pid() } else { None };
-    let running = apply_runtime && (changed || pending) && runtime_pid.is_some();
+    let runtime_pid = if !apply_runtime || changed || pending_pid.is_some() { running_pid() } else { None };
+    let pending = pending_pid.is_some() && runtime_pid == pending_pid;
+    let running = apply_runtime && (pending || (changed && runtime_pid.is_some()));
     saved.pending_runtime_pid = if apply_runtime { None } else { runtime_pid };
     saved.tags = tags;
     saved.usage = response.get("usage").cloned();
@@ -1219,16 +1219,23 @@ where
                 .map_err(|_| "Ошибка записи конфигурации")?;
             config_written = true;
         }
-        // The restart path checks liveness immediately before restarting.
-        if running && (!use_api || is_running()) {
+        // A replacement process has already loaded an unchanged subscription.
+        let needs_apply = || running_pid().is_some_and(|pid| changed || Some(pid) == pending_pid);
+        if running && (!use_api || needs_apply()) {
             match apply_runtime_change(
                 use_api,
                 update_runtime_outbounds(&old_outbounds, &planned, pending),
-                &is_running,
+                // After a possible API mutation, any live core needs reconciliation.
+                || if use_api { running_pid().is_some() } else { needs_apply() },
                 &restart,
             )
             .await
             {
+                Ok(false) if api_created => {
+                    // The core stopped or changed before it loaded the new API.
+                    remove_created_api(config_dir, journal.created_api.as_deref()).await?;
+                    api_created = false;
+                }
                 // A successful pending apply already matches the original files.
                 Ok(attempted) => restart_on_rollback = attempted && (config_written || api_created),
                 Err((error, attempted)) => {
@@ -1342,16 +1349,11 @@ where
     if use_api {
         match hot_apply.await {
             Ok(attempted) => return Ok(attempted),
-            Err((error, false)) => {
-                if !is_running() {
-                    return Ok(false);
-                }
-                return Err((error, false));
-            }
+            Err(_) if !is_running() => return Ok(false),
+            Err((error, false)) => return Err((error, false)),
             Err((error, true)) => log("WARN", format!("Xray API: {error}; применение через перезапуск")),
         }
-    }
-    if !is_running() {
+    } else if !is_running() {
         return Ok(false);
     }
     restart().await.map_err(|error| (error, true))?;

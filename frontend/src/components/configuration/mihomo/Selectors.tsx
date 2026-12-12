@@ -23,6 +23,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ALLOWED_PROXY_VEHICLE_TYPES, cn, normalizeVehicleType } from '@/lib/utils'
 import { LazyMotion, domAnimation, m } from 'framer-motion'
+import type { DialogRootChangeEventDetails } from '@base-ui/react/dialog'
 import {
   IconBolt,
   IconChevronDown,
@@ -1022,6 +1023,8 @@ const SelectorRow = memo(function SelectorRow({
   const [searchQuery, setSearchQuery] = useState('')
   const [pickerAnimationReady, setPickerAnimationReady] = useState(false)
   const [pickerClosing, setPickerClosing] = useState(false)
+  const activePickerSelectorRef = useRef(activePickerSelector)
+  activePickerSelectorRef.current = activePickerSelector
   const [pickerMotionBoxes, setPickerMotionBoxes] = useState<{
     from: { left: number; top: number; width: number; height: number }
     to: { left: number; top: number; width: number; height: number }
@@ -1219,7 +1222,7 @@ const SelectorRow = memo(function SelectorRow({
   if (display === 'tiles') {
     const selectedName = selectedProxy ? selector.now : isSmart ? 'Автовыбор' : 'Не выбрано'
     const isOpen = activePickerSelector === selectorName
-    const onPickerOpenChange = (open: boolean) => {
+    const onPickerOpenChange = (open: boolean, details?: DialogRootChangeEventDetails) => {
       if (open) {
         setPickerClosing(false)
         const rect = pickerAnchorRef.current?.getBoundingClientRect()
@@ -1228,6 +1231,8 @@ const SelectorRow = memo(function SelectorRow({
           setPickerMotionBoxes({ from, to: from })
         }
         onPickerChange(selectorName)
+      } else if (activePickerSelector === selectorName && pickerClosing && details?.reason === 'trigger-press') {
+        setPickerClosing(false)
       } else if (activePickerSelector === selectorName) {
         if (isMobileViewport) setPickerClosing(true)
         else onPickerChange(null)
@@ -1330,7 +1335,7 @@ const SelectorRow = memo(function SelectorRow({
     if (isMobileViewport) {
       return (
         <LazyMotion features={domAnimation}>
-          <Dialog open={isOpen} onOpenChange={onPickerOpenChange}>
+          <Dialog open={isOpen} modal={!pickerClosing} onOpenChange={onPickerOpenChange}>
             <div className="relative isolate" ref={pickerAnchorRef}>
               <DialogTrigger render={trigger} />
               <div className="absolute right-2.5 bottom-2.5 z-10 flex items-center">
@@ -1396,6 +1401,7 @@ const SelectorRow = memo(function SelectorRow({
                   aria-hidden="true"
                   className="fixed inset-0 isolate z-40 bg-[#020817]/80"
                   onClick={() => onPickerOpenChange(false)}
+                  style={{ pointerEvents: pickerClosing ? 'none' : 'auto' }}
                   initial={{ opacity: 0 }}
                   animate={{ opacity: pickerClosing ? 0 : 1 }}
                   transition={{ duration: 0.25, ease: [0, 0, 0.2, 1] }}
@@ -1426,7 +1432,7 @@ const SelectorRow = memo(function SelectorRow({
                 transition={{ duration: 0.2, ease: [0, 0, 0.2, 1] }}
                 onAnimationComplete={() => {
                   if (!pickerClosing) return
-                  if (activePickerSelector === selectorName) onPickerChange(null)
+                  if (activePickerSelectorRef.current === selectorName) onPickerChange(null)
                 }}
                 style={{ position: 'absolute', overflow: 'hidden', pointerEvents: pickerClosing ? 'none' : 'auto' }}
                 onClick={(event) => {

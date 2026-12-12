@@ -98,20 +98,18 @@ function paintOptions(
   } catch {
     // Not a language tag: the default locale's rules apply.
   }
+  const preserveColors = root.hasAttribute('data-glass-preserve-colors')
   const walk = (el: Element) => {
     if (el instanceof HTMLCanvasElement || el.hasAttribute('data-glass-highlight')) return
     const st = getComputedStyle(el)
     if (st.display === 'none' || st.visibility === 'hidden') return
-    // A tab can have its own tint even when another option is selected.
-    const tint = st.getPropertyValue('--glass-label').trim()
-    const label = tint.toLowerCase() === 'currentcolor' ? st.color : tint
     const r = el.getBoundingClientRect()
     const x = r.left - o.left
     const y = r.top - o.top
     if (el instanceof SVGSVGElement) {
       if (r.width < 1 || r.height < 1) return
-      drawSvg(back, el, label || through(st.color), x, y, r.width, r.height, redraw)
-      drawSvg(front, el, label || selectedColor, x, y, r.width, r.height, redraw)
+      drawSvg(back, el, preserveColors ? st.color : through(st.color), x, y, r.width, r.height, redraw)
+      drawSvg(front, el, preserveColors ? st.color : selectedColor, x, y, r.width, r.height, redraw)
       return
     }
     if (st.display !== 'contents' && r.width > 1 && r.height > 1) {
@@ -142,8 +140,8 @@ function paintOptions(
         const raw = n.textContent.trim()
         const text = st.textTransform === 'uppercase' ? raw.toLocaleUpperCase(lang) : st.textTransform === 'lowercase' ? raw.toLocaleLowerCase(lang) : raw
         for (const [ctx, color] of [
-          [back, label || through(st.color)],
-          [front, label || selectedColor],
+          [back, preserveColors ? st.color : through(st.color)],
+          [front, preserveColors ? st.color : selectedColor],
         ] as const) {
           ctx.font = `${st.fontStyle} ${st.fontWeight} ${st.fontSize} ${st.fontFamily}`
           ctx.letterSpacing = st.letterSpacing === 'normal' ? '0px' : st.letterSpacing
@@ -241,6 +239,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         return { el, x: b.left - a.left + b.width / 2, y: b.top - a.top + b.height / 2, w: b.width, h: b.height }
       })
     }
+    let dragOptions: ReturnType<typeof options> | undefined
     const isColumn = (list: ReturnType<typeof options>) =>
       list.length >= 2 &&
       Math.min(...list.map((o) => o.x + o.w / 2)) > Math.max(...list.map((o) => o.x - o.w / 2)) &&
@@ -304,6 +303,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       ctx,
       dirty: false,
       staticContent: true,
+      maxDpr: 1.5,
       visible: false,
       step: (dt, still) => {
         if (!active || !target) return false
@@ -314,7 +314,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         let goal: Box = target
         const dragging = dragX !== null || dragY !== null
         if (dragging) {
-          const all = options()
+          const all = (dragOptions ??= options())
           const px = dragX ?? mx.x
           const py = dragY ?? my.x
           const near = nearest(px, py, all)
@@ -596,6 +596,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       if (leaving) stop()
       syncOrientation()
       pressed = true
+      dragOptions = undefined
       finger = e.pointerId
       moved = false
       const rect = root.getBoundingClientRect()
@@ -630,6 +631,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     })
     io.observe(root)
     const ro = new ResizeObserver(() => {
+      dragOptions = undefined
       syncOrientation()
       if (!active) sync(false)
     })

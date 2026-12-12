@@ -214,6 +214,7 @@ export type GlassView = {
   repaint?: boolean
   /** Lens motion alone does not change the underlying content. */
   staticContent?: boolean
+  maxDpr?: number
   visible: boolean
   /** Advance springs; return true while anything still moves. */
   step: (dt: number, reducedMotion: boolean) => boolean
@@ -505,9 +506,9 @@ export const SPRINGS = {
   budOut: { omega: 10.8, zeta: 0.75 },
   budIn: { omega: 31.46, zeta: 1 },
   /** A lens sliding to the newly selected option. */
-  slide: { omega: 14, zeta: 0.75 },
+  slide: { omega: 22, zeta: 0.85 },
   /** A dragged lens following the finger. */
-  drag: { omega: 40, zeta: 0.999 },
+  drag: { omega: 100, zeta: 1 },
 } as const
 
 /**
@@ -2429,7 +2430,7 @@ function createEngine(): GlassEngine | null {
       st.width = `${m.width}px`
       st.height = `${m.height}px`
     }
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const dpr = Math.min(window.devicePixelRatio || 1, v.maxDpr ?? 2)
     const devW = Math.max(2, Math.round(m.width * dpr))
     const devH = Math.max(2, Math.round(m.height * dpr))
     if (v.canvas.width !== devW || v.canvas.height !== devH) {

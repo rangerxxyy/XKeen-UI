@@ -292,36 +292,34 @@ async fn download_with_client(
         let resource = format!("{:x}", md5::compute(url.as_str()));
         let conditional =
             resource == validators.resource && (validators.etag.is_some() || validators.last_modified.is_some());
-        let request = || {
-            let mut request = client.get(url.clone()).header("accept-encoding", "gzip");
-            if conditional {
-                if let Some(etag) = &validators.etag {
-                    request = request.header("if-none-match", etag);
-                }
-                if let Some(last_modified) = &validators.last_modified {
-                    request = request.header("if-modified-since", last_modified);
-                }
+        let mut request = client.get(url.clone()).header("accept-encoding", "gzip");
+        if conditional {
+            if let Some(etag) = &validators.etag {
+                request = request.header("if-none-match", etag);
             }
-            add_origin_headers(request, &initial, &url, &headers)
+            if let Some(last_modified) = &validators.last_modified {
+                request = request.header("if-modified-since", last_modified);
+            }
+        }
+        let mut response = add_origin_headers(request, &initial, &url, &headers)
+            .send()
+            .await
+            .map_err(|_| error(&format!("Не удалось загрузить подписку с {host}")))?;
+        let header = |key| {
+            response
+                .headers()
+                .get(key)
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| value.len() <= 1024)
         };
-        let request_error = |_| error(&format!("Не удалось загрузить подписку с {host}"));
-        let mut response = request().send().await.map_err(request_error)?;
         if response.status() == StatusCode::NOT_MODIFIED {
             if !conditional {
                 return Err(error("Сервер вернул 304 без кеш-валидатора"));
             }
-            let header = |key| {
-                response
-                    .headers()
-                    .get(key)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| value.len() <= 1024)
-                    .map(str::to_owned)
-            };
             let validators = Validators {
                 resource,
-                etag: header("etag").or(validators.etag),
-                last_modified: header("last-modified").or(validators.last_modified),
+                etag: header("etag").map(str::to_owned).or(validators.etag),
+                last_modified: header("last-modified").map(str::to_owned).or(validators.last_modified),
             };
             return Ok(Downloaded {
                 content: None,
@@ -378,21 +376,12 @@ async fn download_with_client(
             };
             (!title.trim().is_empty() && title.len() <= 256 && !title.chars().any(char::is_control)).then_some(title)
         });
-        let header = |key| {
-            response
-                .headers()
-                .get(key)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| value.len() <= 1024)
-                .map(str::to_owned)
-        };
         let validators = Validators {
             resource,
-            etag: header("etag"),
-            last_modified: header("last-modified"),
+            etag: header("etag").map(str::to_owned),
+            last_modified: header("last-modified").map(str::to_owned),
         };
-        let encoding = header("content-encoding");
-        let is_gzip = content_encoding_is_gzip(encoding.as_deref())?;
+        let is_gzip = content_encoding_is_gzip(header("content-encoding"))?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()

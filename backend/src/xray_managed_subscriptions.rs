@@ -1160,23 +1160,32 @@ where
     // Provider-only reordering should not rewrite files or create history.
     let changed = previous.is_none()
         || (planned != old_outbounds && !same_outbounds_ignoring_order(&old_outbounds, &planned));
+    let runtime_pid = if !apply_runtime || changed || pending { running_pid() } else { None };
+    let running = apply_runtime && (changed || pending) && runtime_pid.is_some();
+    saved.pending_runtime_pid = if apply_runtime { None } else { runtime_pid };
+    saved.tags = tags;
+    saved.usage = response.get("usage").cloned();
+    saved.validators = serde_json::from_value(response["validators"].take()).unwrap_or_default();
+    if !changed && !running {
+        document["outbounds"] = Value::Array(old_outbounds);
+        saved.config_hash = Some(hash_config(&document));
+        save_success(&paths.metadata, &mut saved).await?;
+        return Ok(AppliedDownload { saved, revision: None });
+    }
     document["outbounds"] = if changed { json!(planned) } else { json!(old_outbounds) };
+    saved.config_hash = Some(hash_config(&document));
     let content = changed
         .then(|| serde_json::to_string_pretty(&document))
         .transpose()
         .map_err(|_| "Ошибка формирования конфигурации")?;
-    let runtime_pid = if !apply_runtime || changed || pending { running_pid() } else { None };
-    let running = apply_runtime && (changed || pending) && runtime_pid.is_some();
     let hot_apply_safe = running
         && config_dir == Path::new(XRAY_CONF_DIR)
         && hot_apply_keeps_primary(&reserved, has_primary_outbound, &old_outbounds);
-    if changed || running {
-        let validation_content = content.as_ref().or(previous.as_ref()).ok_or("Файл подписки отсутствует")?;
-        others.push(ConfigReq {
-            file: paths.config.to_string_lossy().into_owned(),
-            content: validation_content.clone(),
-        });
-    }
+    let validation_content = content.as_ref().or(previous.as_ref()).ok_or("Файл подписки отсутствует")?;
+    others.push(ConfigReq {
+        file: paths.config.to_string_lossy().into_owned(),
+        content: validation_content.clone(),
+    });
     let mut api_content = None;
     let use_api = if hot_apply_safe {
         match configured_subscription_api(&others)? {
@@ -1189,26 +1198,18 @@ where
     } else {
         false
     };
-    if changed || running {
-        validate_core(&others)
-            .await
-            .map_err(|_| "Xray отклонил конфигурацию подписки")?;
-    }
+    validate_core(&others)
+        .await
+        .map_err(|_| "Xray отклонил конфигурацию подписки")?;
     if saved.last_success.is_none() {
         fs::create_dir_all(paths.metadata.parent().ok_or("Каталог подписок недоступен")?)
             .await
             .map_err(|_| "Ошибка создания каталога подписок")?;
     }
-    let journal = if changed || running {
-        Some(
-            paths
-                .prepare(running, previous.clone(), api_content.clone())
-                .await
-                .map_err(|_| "Не удалось создать журнал обновления")?,
-        )
-    } else {
-        None
-    };
+    let mut journal = paths
+        .prepare(running, previous.clone(), api_content.clone())
+        .await
+        .map_err(|_| "Не удалось создать журнал обновления")?;
     let mut restart_on_rollback = false;
     let mut api_created = false;
     let mut config_written = false;
@@ -1245,33 +1246,24 @@ where
                 }
             }
         }
-        saved.pending_runtime_pid = if apply_runtime { None } else { runtime_pid };
-        saved.tags = tags;
-        saved.config_hash = Some(hash_config(&document));
-        saved.usage = response.get("usage").cloned();
-        saved.validators = serde_json::from_value(response["validators"].clone()).unwrap_or_default();
         save_success(&paths.metadata, &mut saved).await?;
         metadata_written = true;
-        if journal.is_some() {
-            paths.commit().await.map_err(|_| "Ошибка завершения обновления")?;
-        }
+        paths.commit().await.map_err(|_| "Ошибка завершения обновления")?;
         Ok::<(), String>(())
     }
     .await;
     if let Err(error) = applied {
-        if let Some(mut journal) = journal {
-            paths
-                .restore_written(&journal, config_written, metadata_written)
-                .await
-                .map_err(|_| "Ошибка восстановления предыдущей конфигурации")?;
-            if api_created {
-                remove_created_api(config_dir, journal.created_api.as_deref()).await?;
-            }
-            if restart_on_rollback {
-                restart().await.map_err(|_| "Ошибка восстановления Xray")?;
-            }
-            finish_recovery(&paths, &mut journal).await.map_err(|_| "Ошибка завершения восстановления")?;
+        paths
+            .restore_written(&journal, config_written, metadata_written)
+            .await
+            .map_err(|_| "Ошибка восстановления предыдущей конфигурации")?;
+        if api_created {
+            remove_created_api(config_dir, journal.created_api.as_deref()).await?;
         }
+        if restart_on_rollback {
+            restart().await.map_err(|_| "Ошибка восстановления Xray")?;
+        }
+        finish_recovery(paths, &mut journal).await.map_err(|_| "Ошибка завершения восстановления")?;
         return Err(error);
     }
     if api_created && let Some(state) = state {

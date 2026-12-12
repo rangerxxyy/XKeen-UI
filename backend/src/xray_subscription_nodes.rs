@@ -400,9 +400,11 @@ pub fn reconcile(
         .filter_map(|node| node["tag"].as_str().map(|tag| (tag, node)))
         .collect();
     let mut available = BTreeSet::new();
+    let mut pending = Vec::new();
     for (&tag, node) in &by_tag {
         if !is_service_outbound(node) && !is_excluded(tag, &provider_to_identity[tag]) {
             available.insert(tag.to_owned());
+            pending.push(*node);
         }
     }
     if available.is_empty() {
@@ -416,20 +418,17 @@ pub fn reconcile(
                 .is_some_and(|installed| required_services.contains(installed))
         {
             available.insert(tag.to_owned());
+            pending.push(*node);
         }
     }
-    let mut pending: Vec<_> = available.iter().cloned().collect();
-    while let Some(tag) = pending.pop() {
-        if let Some(node) = by_tag.get(tag.as_str()) {
-            for path in OUTBOUND_REFERENCE_PATHS {
-                if let Some(reference) = node.pointer(path).and_then(Value::as_str)
-                    && by_tag
-                        .get(reference)
-                        .is_some_and(|dependency| is_service_outbound(dependency))
-                    && available.insert(reference.to_owned())
-                {
-                    pending.push(reference.to_owned());
-                }
+    while let Some(node) = pending.pop() {
+        for path in OUTBOUND_REFERENCE_PATHS {
+            if let Some(reference) = node.pointer(path).and_then(Value::as_str)
+                && let Some(&dependency) = by_tag.get(reference)
+                && is_service_outbound(dependency)
+                && available.insert(reference.to_owned())
+            {
+                pending.push(dependency);
             }
         }
     }
@@ -462,12 +461,6 @@ pub fn reconcile(
         planned.insert(identity.clone(), tag);
     }
     downloaded.retain(|node| node["tag"].as_str().is_some_and(|tag| available.contains(tag)));
-    let mut provider_to_tag = BTreeMap::new();
-    for (provider_tag, identity) in &provider_to_identity {
-        if let Some(tag) = planned.get(identity) {
-            provider_to_tag.insert(provider_tag.clone(), tag.clone());
-        }
-    }
     for node in &mut downloaded {
         let old = node["tag"].as_str().ok_or("Некорректный тег")?;
         let identity = provider_to_identity
@@ -477,12 +470,8 @@ pub fn reconcile(
         for pointer in OUTBOUND_REFERENCE_PATHS {
             if let Some(reference) = node.pointer_mut(pointer) {
                 let name = reference.as_str().ok_or("Некорректная ссылка на Outbound")?;
-                if available.contains(name) {
-                    *reference = provider_to_tag
-                        .get(name)
-                        .ok_or("Не удалось сопоставить зависимый Outbound")?
-                        .clone()
-                        .into();
+                if let Some(tag) = provider_to_identity.get(name).and_then(|id| planned.get(id)) {
+                    *reference = tag.clone().into();
                 } else if provider_to_identity.contains_key(name) || !reserved.contains(name) {
                     return Err("Зависимый Outbound отсутствует среди выбранных узлов или в конфигурации");
                 }

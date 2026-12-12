@@ -892,22 +892,14 @@ async fn subscription_api(args: &[&str], input: Option<(&str, &mut bool)>) -> Re
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn configured_subscription_api(files: &[ConfigReq]) -> Result<Option<bool>, String> {
-    // Xray's confdir merge uses the last non-null API in filename order.
-    let mut sorted: Vec<_> = files.iter().collect();
-    sorted.sort_by(|a, b| Path::new(&a.file).file_name().cmp(&Path::new(&b.file).file_name()));
-    for file in sorted.into_iter().rev() {
-        let config = parse_xray_json(&file.content).map_err(|_| "Не удалось прочитать конфигурацию Xray API")?;
-        if let Some(api) = config.get("api").filter(|api| !api.is_null()) {
-            return Ok(Some(
-                api["listen"].as_str() == Some(SUBSCRIPTION_API_LISTEN)
-                    && api["services"]
-                        .as_array()
-                        .is_some_and(|services| services.iter().any(|name| name == "HandlerService")),
-            ));
-        }
-    }
-    Ok(None)
+// Xray merges the last non-null API in filename order. Each path occurs once.
+fn api_entry<'a>(path: &'a Path, document: &Value) -> Option<(&'a std::ffi::OsStr, bool)> {
+    let api = document.get("api").filter(|api| !api.is_null())?;
+    let compatible = api["listen"].as_str() == Some(SUBSCRIPTION_API_LISTEN)
+        && api["services"]
+            .as_array()
+            .is_some_and(|services| services.iter().any(|name| name == "HandlerService"));
+    Some((path.file_name()?, compatible))
 }
 
 // Include provisioning in the same validation as the planned subscription.
@@ -1128,10 +1120,6 @@ where
     let Value::Array(nodes) = response["nodes"].take() else {
         return Err("Подписка не содержит Outbounds".into());
     };
-    let (mut others, reserved, mut dependencies, has_primary_outbound) = other_configs(config_dir, &paths.config).await?;
-    if !has_primary_outbound {
-        return Err("Добавьте основной Outbound перед созданием подписки".into());
-    }
     let mut document = match previous.as_deref() {
         Some(content) => parse_managed_config(content)?,
         None => json!({"outbounds": []}),
@@ -1139,6 +1127,8 @@ where
     let Value::Array(old_outbounds) = document["outbounds"].take() else {
         return Err("Не удалось разобрать Outbounds подписки".into());
     };
+    let (mut others, reserved, mut dependencies, configured_api) =
+        other_configs(config_dir, &paths.config, &document).await?;
     dependencies.collect(&document);
     let required_services = old_outbounds
         .iter()
@@ -1181,7 +1171,7 @@ where
     drop(document);
     let hot_apply_safe = running
         && config_dir == Path::new(XRAY_CONF_DIR)
-        && hot_apply_keeps_primary(&reserved, has_primary_outbound, &old_outbounds);
+        && !shares_outbound_tags(&reserved, &old_outbounds);
     let validation_content = content.as_ref().or(previous.as_ref()).ok_or("Файл подписки отсутствует")?;
     others.push(ConfigReq {
         file: paths.config.to_string_lossy().into_owned(),
@@ -1189,7 +1179,7 @@ where
     });
     let mut api_content = None;
     let use_api = if hot_apply_safe {
-        match configured_subscription_api(&others)? {
+        match configured_api {
             Some(configured) => configured,
             None => {
                 api_content = plan_subscription_api(&mut others).await?;
@@ -1296,20 +1286,23 @@ where
 }
 
 async fn other_configs(
-    config_dir: &Path, excluded: &Path,
-) -> Result<(Vec<ConfigReq>, BTreeSet<String>, OutboundDependencies, bool), String> {
+    config_dir: &Path, excluded: &Path, managed: &Value,
+) -> Result<(Vec<ConfigReq>, BTreeSet<String>, OutboundDependencies, Option<bool>), String> {
     let mut others = crate::configs::read_xray_validation_files(config_dir, excluded)
         .await
         .map_err(|_| "Ошибка чтения конфигурации Xray")?;
     let mut reserved = BTreeSet::new();
     let mut dependencies = OutboundDependencies::default();
     let mut has_primary_outbound = false;
+    let mut api = api_entry(excluded, managed);
     for file in &mut others {
         let document = parse_xray_json(&file.content)
             .map_err(|_| "Для безопасного обновления необходим разбор всех файлов Xray")?;
+        let path = Path::new(&file.file);
+        api = api.max(api_entry(path, &document));
         if let Some(outbounds) = document["outbounds"].as_array() {
             // All managed names already end in _tail.json.
-            let is_tail = Path::new(&file.file)
+            let is_tail = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.to_ascii_lowercase().contains("tail"));
@@ -1325,18 +1318,16 @@ async fn other_configs(
         dependencies.collect(&document);
         file.content = document.to_string();
     }
-    Ok((others, reserved, dependencies, has_primary_outbound))
+    if !has_primary_outbound {
+        return Err("Добавьте основной Outbound перед созданием подписки".into());
+    }
+    let configured = api.map(|(_, compatible)| compatible);
+    Ok((others, reserved, dependencies, configured))
 }
 
-// Managed files use Xray's tail merge semantics. Without a separate primary
-// outbound, rmo could remove Xray's default handler. A shared tag can also be
-// overwritten by another config and must not be removed from its runtime.
-fn hot_apply_keeps_primary(reserved: &BTreeSet<String>, has_primary: bool, previous: &[Value]) -> bool {
-    has_primary
-        && previous
-            .iter()
-            .filter_map(|node| node["tag"].as_str())
-            .all(|tag| !reserved.contains(tag))
+// Removing a shared tag would also affect the other config's handler.
+fn shares_outbound_tags(reserved: &BTreeSet<String>, previous: &[Value]) -> bool {
+    previous.iter().filter_map(|node| node["tag"].as_str()).any(|tag| reserved.contains(tag))
 }
 
 // A failed or partial API mutation must be reconciled with the already
@@ -1611,47 +1602,26 @@ mod tests {
 
     #[test]
     fn subscription_api_accepts_only_abstract_endpoint() {
-        let config = |listen: &str, service: &str| ConfigReq {
-            file: "00_api.json".into(),
-            content: json!({"api":{"tag":"api","listen":listen,"services":[service]}}).to_string(),
+        let configured = |listen: &str, service: &str| {
+            let config = json!({"api":{"tag":"api","listen":listen,"services":[service]}});
+            api_entry(Path::new("00_api.json"), &config).map(|(_, enabled)| enabled)
         };
-        assert_eq!(configured_subscription_api(&[]).unwrap(), None);
-        assert_eq!(
-            configured_subscription_api(&[config(SUBSCRIPTION_API_LISTEN, "HandlerService")]).unwrap(),
-            Some(true),
-        );
-        assert_eq!(
-            configured_subscription_api(&[config("127.0.0.1:10085", "HandlerService")]).unwrap(),
-            Some(false),
-        );
-        assert_eq!(
-            configured_subscription_api(&[config("0.0.0.0:10085", "HandlerService")]).unwrap(),
-            Some(false),
-        );
-        assert_eq!(
-            configured_subscription_api(&[config(SUBSCRIPTION_API_LISTEN, "StatsService")]).unwrap(),
-            Some(false),
-        );
+        assert_eq!(api_entry(Path::new("00_api.json"), &json!({})), None);
+        assert_eq!(configured(SUBSCRIPTION_API_LISTEN, "HandlerService"), Some(true));
+        assert_eq!(configured("127.0.0.1:10085", "HandlerService"), Some(false));
+        assert_eq!(configured("0.0.0.0:10085", "HandlerService"), Some(false));
+        assert_eq!(configured(SUBSCRIPTION_API_LISTEN, "StatsService"), Some(false));
     }
 
     #[test]
     fn subscription_api_uses_last_non_null_api_in_filename_order() {
-        let configs = [
-            ConfigReq {
-                file: "90_api.json".into(),
-                content: json!({"api":{"listen":"127.0.0.1:10085","services":["HandlerService"]}}).to_string(),
-            },
-            ConfigReq {
-                file: "00_api.json".into(),
-                content: json!({"api":{"listen":SUBSCRIPTION_API_LISTEN,"services":["HandlerService"]}}).to_string(),
-            },
-            ConfigReq {
-                file: "99_null.json".into(),
-                content: json!({"api":null}).to_string(),
-            },
-        ];
-        assert_eq!(configured_subscription_api(&configs).unwrap(), Some(false));
-        assert_eq!(configured_subscription_api(&configs[1..]).unwrap(), Some(true));
+        let local = json!({"api":{"listen":SUBSCRIPTION_API_LISTEN,"services":["HandlerService"]}});
+        let other = json!({"api":{"listen":"127.0.0.1:10085","services":["HandlerService"]}});
+        let first = api_entry(Path::new("00_api.json"), &local);
+        let last = api_entry(Path::new("90_api.json"), &other);
+        let empty = api_entry(Path::new("99_null.json"), &json!({"api":null}));
+        assert_eq!(last.max(first).max(empty).map(|(_, enabled)| enabled), Some(false));
+        assert_eq!(first.max(empty).map(|(_, enabled)| enabled), Some(true));
     }
 
     #[test]
@@ -1694,13 +1664,12 @@ mod tests {
     }
 
     #[test]
-    fn hot_apply_preserves_a_separate_primary_and_refuses_shared_tags() {
+    fn hot_apply_refuses_shared_tags() {
         let subscription = vec![json!({"tag":"proxy","protocol":"socks"})];
         let mut reserved = BTreeSet::from(["direct".to_owned()]);
-        assert!(hot_apply_keeps_primary(&reserved, true, &subscription));
-        assert!(!hot_apply_keeps_primary(&reserved, false, &subscription));
+        assert!(!shares_outbound_tags(&reserved, &subscription));
         reserved.insert("proxy".into());
-        assert!(!hot_apply_keeps_primary(&reserved, true, &subscription));
+        assert!(shares_outbound_tags(&reserved, &subscription));
     }
 
     #[tokio::test]
@@ -2450,17 +2419,17 @@ mod tests {
         .await
         .unwrap();
 
-        let (configs, tags, dependencies, has_primary) =
-            other_configs(&root, &root.join("04_subscription_3_tail.json"))
-                .await
-                .unwrap();
-        assert!(has_primary);
+        let managed = root.join("04_subscription_3_tail.json");
+        let (configs, tags, dependencies, api) = other_configs(&root, &managed, &Value::Null).await.unwrap();
+        assert_eq!(api, None);
         assert!(tags.contains("direct"));
         assert!(tags.contains("subscription-one"));
         assert!(tags.contains("subscription-two"));
         assert!(dependencies.references("subscription-one"));
         assert!(dependencies.references("subscription-two"));
         validate_core(&configs).await.unwrap();
+        fs::remove_file(root.join("04_outbounds.json")).await.unwrap();
+        assert!(other_configs(&root, &managed, &Value::Null).await.is_err());
 
         let mut entries = fs::read_dir(&root).await.unwrap();
         while let Some(entry) = entries.next_entry().await.unwrap() {

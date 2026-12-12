@@ -213,9 +213,6 @@ async fn read_all() -> Result<Vec<Saved>, String> {
             continue;
         }
         let id = path.file_stem().and_then(|v| v.to_str()).unwrap_or_default();
-        if !valid_id(id) {
-            continue;
-        }
         if let Ok(saved) = read_saved(id).await {
             list.push(saved);
         }
@@ -1078,6 +1075,16 @@ struct AppliedDownload {
     revision: Option<SubscriptionFileRevision>,
 }
 
+async fn save_success(metadata: &Path, saved: &mut Saved) -> Result<(), String> {
+    saved.settings.preview_revision = None;
+    saved.last_success = Some(now());
+    saved.next_update = next_update(saved.settings.interval_seconds);
+    saved.retry_attempts = 0;
+    saved.error = None;
+    let content = serde_json::to_string(saved).map_err(|_| "Ошибка сохранения")?;
+    write_atomic(metadata, &content).await.map_err(|_| "Ошибка записи настроек".into())
+}
+
 async fn apply_downloaded_with_revision<F, R>(
     state: Option<&AppState>, mut saved: Saved, mut response: Value, paths: &SubscriptionFiles, config_dir: &Path,
     running_pid: impl Fn() -> Option<i32>, restart: F,
@@ -1108,10 +1115,6 @@ where
             return Err("Необходимо загрузить Outbounds для применения подписки".into());
         }
         saved.pending_runtime_pid = None;
-        saved.last_success = Some(now());
-        saved.next_update = next_update(saved.settings.interval_seconds);
-        saved.retry_attempts = 0;
-        saved.error = None;
         if let Some(incoming) = response["usage"].as_object().filter(|usage| !usage.is_empty()) {
             let mut merged = saved
                 .usage
@@ -1125,13 +1128,7 @@ where
         if let Ok(validators) = serde_json::from_value(response["validators"].clone()) {
             saved.validators = validators;
         }
-        saved.settings.preview_revision = None;
-        write_atomic(
-            &paths.metadata,
-            &serde_json::to_string(&saved).map_err(|_| "Ошибка сохранения")?,
-        )
-        .await
-        .map_err(|_| "Ошибка записи настроек")?;
+        save_success(&paths.metadata, &mut saved).await?;
         return Ok(AppliedDownload { saved, revision: None });
     }
     let Value::Array(nodes) = response["nodes"].take() else {
@@ -1256,22 +1253,10 @@ where
         }
         saved.pending_runtime_pid = if apply_runtime { None } else { runtime_pid };
         saved.tags = tags;
-        // A preview is only for the initial apply. Future manual/scheduled refreshes
-        // must fetch the provider instead of replaying cached preview content.
-        saved.settings.preview_revision = None;
         saved.config_hash = Some(hash_config(&document));
-        saved.last_success = Some(now());
-        saved.next_update = next_update(saved.settings.interval_seconds);
-        saved.retry_attempts = 0;
-        saved.error = None;
         saved.usage = response.get("usage").cloned();
         saved.validators = serde_json::from_value(response["validators"].clone()).unwrap_or_default();
-        write_atomic(
-            &paths.metadata,
-            &serde_json::to_string(&saved).map_err(|_| "Ошибка сохранения")?,
-        )
-        .await
-        .map_err(|_| "Ошибка записи настроек")?;
+        save_success(&paths.metadata, &mut saved).await?;
         metadata_written = true;
         if journal.is_some() {
             paths.commit().await.map_err(|_| "Ошибка завершения обновления")?;

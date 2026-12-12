@@ -31,7 +31,7 @@ pub(crate) fn migrate_vless_vnext(node: &mut Value) -> Result<(), &'static str> 
     let Some(settings) = node.get_mut("settings").and_then(Value::as_object_mut) else {
         return Ok(());
     };
-    let Some(vnext) = settings.get("vnext").cloned() else {
+    let Some(vnext) = settings.get("vnext") else {
         return Ok(());
     };
     let servers = vnext
@@ -69,8 +69,7 @@ pub(crate) fn migrate_vless_vnext(node: &mut Value) -> Result<(), &'static str> 
     }
     let user = users[0]
         .as_object()
-        .ok_or("VLESS settings.vnext содержит некорректного пользователя")?
-        .clone();
+        .ok_or("VLESS settings.vnext содержит некорректного пользователя")?;
 
     let mut flat_fields = vec![("address", Value::String(address)), ("port", Value::from(port))];
     for key in ["id", "encryption", "flow", "level", "email", "seed", "testpre", "testseed"] {
@@ -129,30 +128,20 @@ pub fn stable_identity(node: &Value) -> Option<String> {
             return Some(format!("node-v2:{:x}", md5::compute(material)));
         }
     }
+    let user_auth = |user: &Value| {
+        serde_json::json!({
+            "id": user.get("id"),
+            "email": user.get("email"),
+            "flow": user.get("flow"),
+            "encryption": user.get("encryption"),
+            "alterId": user.get("alterId"),
+        })
+    };
     let (endpoint, auth) = if let Some(server) = settings.pointer("/vnext/0") {
         let users = server.get("users")?.as_array()?;
-        let auth: Vec<_> = users
-            .iter()
-            .map(|user| {
-                serde_json::json!({
-                    "id": user.get("id"),
-                    "email": user.get("email"),
-                    "flow": user.get("flow"),
-                    "encryption": user.get("encryption"),
-                    "alterId": user.get("alterId"),
-                })
-            })
-            .collect();
-        (server, serde_json::Value::Array(auth))
+        (server, Value::Array(users.iter().map(user_auth).collect()))
     } else if protocol == "vless" && settings.get("address").is_some() && settings.get("port").is_some() {
-        let auth = serde_json::Value::Array(vec![serde_json::json!({
-            "id": settings.get("id"),
-            "email": settings.get("email"),
-            "flow": settings.get("flow"),
-            "encryption": settings.get("encryption"),
-            "alterId": settings.get("alterId"),
-        })]);
-        (settings, auth)
+        (settings, Value::Array(vec![user_auth(settings)]))
     } else if let Some(server) = settings.pointer("/servers/0") {
         let auth = serde_json::json!({
             "method": server.get("method"),

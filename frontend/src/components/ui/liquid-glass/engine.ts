@@ -212,6 +212,8 @@ export type GlassView = {
    * itself has not, as on scroll: the layers are painted again, sizes and colours are not re-read.
    */
   repaint?: boolean
+  /** Lens motion alone does not change the underlying content. */
+  staticContent?: boolean
   visible: boolean
   /** Advance springs; return true while anything still moves. */
   step: (dt: number, reducedMotion: boolean) => boolean
@@ -2844,7 +2846,7 @@ function createEngine(): GlassEngine | null {
         v.repaint = false
         // Only the light moved: the layers are as they were, so they are not painted again.
         if (melts) due.push({ v, refresh, repaint: moving || refresh || again })
-        else draw(v, refresh, moving || refresh || again)
+        else draw(v, refresh, (moving && !v.staticContent) || refresh || again)
       }
     }
     if (melting && (due.length || regroup)) {

@@ -231,12 +231,13 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       mr.x = b.r ?? Math.min(b.w, b.h) / 2
       mx.v = my.v = mw.v = mh.v = mr.v = 0
     }
-    const options = () =>
-      [...root.querySelectorAll<HTMLElement>('[role="radio"], [role="tab"]')].map((el) => {
-        const a = root.getBoundingClientRect()
+    const options = () => {
+      const a = root.getBoundingClientRect()
+      return [...root.querySelectorAll<HTMLElement>('[role="radio"], [role="tab"]')].map((el) => {
         const b = el.getBoundingClientRect()
         return { el, x: b.left - a.left + b.width / 2, y: b.top - a.top + b.height / 2, w: b.width, h: b.height }
       })
+    }
     const isColumn = (list: ReturnType<typeof options>) =>
       list.length >= 2 &&
       Math.min(...list.map((o) => o.x + o.w / 2)) > Math.max(...list.map((o) => o.x - o.w / 2)) &&
@@ -299,6 +300,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       canvas,
       ctx,
       dirty: false,
+      staticContent: true,
       visible: false,
       step: (dt, still) => {
         if (!active || !target) return false
@@ -328,7 +330,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         // Glass apart from the selection stays clear, on its way out too.
         const open = pressed || traveling || apart
         if (!open || leaving) delete root.dataset.glassTraveling
-        else if ('glassMoving' in root.dataset) root.dataset.glassTraveling = ''
+        else if ('glassMoving' in root.dataset && !('glassTraveling' in root.dataset)) root.dataset.glassTraveling = ''
         const e = stepSpring(press, open ? 1 : 0, SPRINGS.press, dt)
         const g = stepSpring(bud, leaving ? 0 : 1, SPRINGS.press, dt)
         if (leaving && bud.x < 0.02) {
@@ -496,6 +498,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       // one made the labels flash in the previous tab's colour while the lens landed.
       const el = root.querySelector('[data-glass-highlight]')?.parentElement
       if (el) selectedColor = getComputedStyle(el).color
+      view.repaint = true
       start()
       target = next
       engine.wake()
@@ -507,8 +510,6 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     let downX = 0
     let downY = 0
     let moved = false
-    const localX = (e: PointerEvent) => e.clientX - root.getBoundingClientRect().left
-    const localY = (e: PointerEvent) => e.clientY - root.getBoundingClientRect().top
     // Glass appears under a press held on another option: it grows out of the press, already
     // clear, while the selected highlight fades. Nothing is chosen until the press is let go.
     const appear = () => {
@@ -542,8 +543,9 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     }
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== finger) return
-      const x = localX(e)
-      const y = localY(e)
+      const rect = root.getBoundingClientRect()
+      const x = e.clientX - rect.left
+      const y = e.clientY - rect.top
       if (!moved && Math.abs(vertical ? y - downY : x - downX) < 4) return
       moved = true
       if (vertical) dragY = y
@@ -593,8 +595,9 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       pressed = true
       finger = e.pointerId
       moved = false
-      downX = localX(e)
-      downY = localY(e)
+      const rect = root.getBoundingClientRect()
+      downX = e.clientX - rect.left
+      downY = e.clientY - rect.top
       // The glass opens where the press lands. On the selected option the lens opens in place,
       // at once. On another, a quick click sends the lens travelling as ever; held (HOLD) or
       // dragged, the press has glass appear under it.

@@ -5,7 +5,7 @@ use crate::logger::log;
 use crate::types::{AppState, XRAY_CONF_DIR};
 use crate::xray_subscription_nodes::{FINGERPRINTS, is_service_outbound, migrate_split_identities, reconcile};
 use crate::xray_subscription_transaction::{SubscriptionFiles, read_optional, remove_if_present, write_atomic};
-use crate::xray_subscriptions::{FetchSubscription, Validators, fetch_with_validators, load_preview, prune_previews};
+use crate::xray_subscriptions::{Validators, fetch_with_validators, load_preview, prune_previews};
 use axum::extract::{Path as RoutePath, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -1049,20 +1049,14 @@ async fn download_saved(saved: &Saved, retry_seconds: &mut i64) -> Result<Value,
     } else {
         Validators::default()
     };
-    fetch_with_validators(
-        FetchSubscription {
-            url: saved.settings.url.clone(),
-            headers,
-        },
-        validators,
-    )
-    .await
-    .map_err(|(_, Json(error))| {
-        if let Some(seconds) = error["retry_after"].as_i64() {
-            *retry_seconds = seconds;
-        }
-        error["error"].as_str().unwrap_or("Ошибка загрузки подписки").to_owned()
-    })
+    fetch_with_validators(&saved.settings.url, &headers, validators)
+        .await
+        .map_err(|(_, Json(error))| {
+            if let Some(seconds) = error["retry_after"].as_i64() {
+                *retry_seconds = seconds;
+            }
+            error["error"].as_str().unwrap_or("Ошибка загрузки подписки").to_owned()
+        })
 }
 
 struct SubscriptionFileRevision {

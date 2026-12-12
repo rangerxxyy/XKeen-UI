@@ -69,11 +69,7 @@ struct Downloaded {
 }
 
 pub async fn fetch(Json(input): Json<FetchSubscription>) -> Result<Json<Value>, FetchError> {
-    #[cfg(any(target_arch = "aarch64", target_arch = "mips"))]
-    let url = input.url.clone();
-    #[cfg(any(target_arch = "aarch64", target_arch = "mips"))]
-    let headers = input.headers.clone();
-    let response = fetch_with_validators(input, Validators::default()).await?;
+    let response = fetch_with_validators(&input.url, &input.headers, Validators::default()).await?;
     #[cfg(any(target_arch = "aarch64", target_arch = "mips"))]
     let response = {
         let mut response = response;
@@ -81,7 +77,7 @@ pub async fn fetch(Json(input): Json<FetchSubscription>) -> Result<Json<Value>, 
         let identities =
             crate::xray_subscription_nodes::subscription_identities(nodes, &Default::default()).map_err(error)?;
         response["identities"] = json!(identities);
-        remember_preview(&url, &headers, response).await?
+        remember_preview(&input.url, &input.headers, response).await?
     };
     Ok(Json(response))
 }
@@ -199,10 +195,10 @@ fn parse_request_headers(raw: &str) -> Result<HeaderMap, &'static str> {
 }
 
 pub(crate) async fn fetch_with_validators(
-    input: FetchSubscription, validators: Validators,
+    url: &str, headers: &str, validators: Validators,
 ) -> Result<Value, FetchError> {
-    let url = Url::parse(&input.url).map_err(|_| error("Некорректный URL подписки"))?;
-    let headers = parse_request_headers(&input.headers).map_err(error)?;
+    let url = Url::parse(url).map_err(|_| error("Некорректный URL подписки"))?;
+    let headers = parse_request_headers(headers).map_err(error)?;
     let Downloaded {
         content,
         usage,
@@ -219,7 +215,9 @@ pub(crate) async fn fetch_with_validators(
         let nodes = crate::xray_subscription_generator::parse(content)
             .await
             .map_err(error)?;
-        Ok(json!({ "nodes": nodes, "usage": usage, "managed": true, "validators": validators, "profile_title": profile_title }))
+        let mut response = json!({"usage": usage, "managed": true, "validators": validators, "profile_title": profile_title});
+        response["nodes"] = Value::Array(nodes);
+        Ok(response)
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "mips")))]
     Ok(json!({ "content": content, "usage": usage, "profile_title": profile_title }))
@@ -232,7 +230,9 @@ pub async fn preview(Json(input): Json<PreviewSubscription>) -> Result<Json<Valu
         .map_err(error)?;
     let identities =
         crate::xray_subscription_nodes::subscription_identities(&nodes, &Default::default()).map_err(error)?;
-    Ok(Json(json!({ "nodes": nodes, "identities": identities })))
+    let mut response = json!({"identities": identities});
+    response["nodes"] = Value::Array(nodes);
+    Ok(Json(response))
 }
 
 #[cfg(any(target_arch = "aarch64", target_arch = "mips"))]

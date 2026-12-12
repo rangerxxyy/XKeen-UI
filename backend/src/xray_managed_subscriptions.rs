@@ -1218,7 +1218,7 @@ where
     } else {
         None
     };
-    let mut runtime_attempted = false;
+    let mut restart_on_rollback = false;
     let mut api_created = false;
     let mut config_written = false;
     let mut metadata_written = false;
@@ -1235,7 +1235,8 @@ where
                 .map_err(|_| "Ошибка записи конфигурации")?;
             config_written = true;
         }
-        if running && is_running() {
+        // The restart path checks liveness immediately before restarting.
+        if running && (!use_api || is_running()) {
             match apply_runtime_change(
                 use_api,
                 update_runtime_outbounds(&old_outbounds, &planned, pending),
@@ -1244,10 +1245,11 @@ where
             )
             .await
             {
-                Ok(attempted) => runtime_attempted = attempted,
+                // A successful pending apply already matches the original files.
+                Ok(attempted) => restart_on_rollback = attempted && (config_written || api_created),
                 Err((error, attempted)) => {
-                    runtime_attempted = attempted;
-                    log("WARN", format!("Xray API: {error}"));
+                    restart_on_rollback = attempted;
+                    log("WARN", format!("Не удалось применить подписку Xray: {error}"));
                     return Err("Ошибка применения конфигурации".into());
                 }
             }
@@ -1286,7 +1288,7 @@ where
             if api_created {
                 remove_created_api(config_dir, journal.created_api.as_deref()).await?;
             }
-            if runtime_attempted {
+            if restart_on_rollback {
                 restart().await.map_err(|_| "Ошибка восстановления Xray")?;
             }
             finish_recovery(&paths, &mut journal).await.map_err(|_| "Ошибка завершения восстановления")?;

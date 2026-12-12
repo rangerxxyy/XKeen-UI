@@ -50,6 +50,7 @@ const DEAD_CARD_CLASSES = 'border-ring/40 bg-[linear-gradient(135deg,rgba(239,68
 const DEAD_HOVER_CARD_CLASSES = 'hover:bg-linear-to-b hover:from-red-500/10 hover:to-red-500/5'
 
 const PICKER_DURATION = 400
+const PICKER_CLOSE_DURATION = 240
 const PICKER_EASE = 'cubic-bezier(0.16, 1, 0.3, 1)'
 
 function pickerTransform(from: DOMRect, to: DOMRect) {
@@ -1027,7 +1028,6 @@ const SelectorRow = memo(function SelectorRow({
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia('(max-width: 767px)').matches)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [pickerClosing, setPickerClosing] = useState(false)
   const pickerAnchorRef = useRef<HTMLDivElement>(null)
   const pickerCardRef = useRef<HTMLDivElement>(null)
   const pickerContentRef = useRef<HTMLDivElement>(null)
@@ -1221,9 +1221,33 @@ const SelectorRow = memo(function SelectorRow({
     const isOpen = activePickerSelector === selectorName
     const onPickerOpenChange = (open: boolean) => {
       if (open) {
-        setPickerClosing(false)
+        // Base UI may still be rendering the previous exit transition.
+        // Reverse from its current visual position instead of waiting for unmount.
+        const card = pickerCardRef.current
+        if (isMobileViewport && card && typeof card.animate === 'function') {
+          const first = card.getBoundingClientRect()
+          const opacity = getComputedStyle(card).opacity
+          const content = pickerContentRef.current
+          const contentOpacity = content ? getComputedStyle(content).opacity : '1'
+          card.getAnimations().forEach((animation) => animation.cancel())
+          content?.getAnimations().forEach((animation) => animation.cancel())
+          const expanded = card.getBoundingClientRect()
+          if (
+            first.width &&
+            first.height &&
+            expanded.width &&
+            expanded.height &&
+            !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ) {
+            card.animate([{ transform: pickerTransform(first, expanded), opacity }, { transform: 'none', opacity: 1 }], {
+              duration: PICKER_DURATION,
+              easing: PICKER_EASE,
+            })
+            content?.animate([{ opacity: contentOpacity }, { opacity: 1 }], { duration: 180, easing: 'ease-out' })
+          }
+        }
         onPickerChange(selectorName)
-      } else if (activePickerSelector === selectorName && !pickerClosing) {
+      } else if (activePickerSelector === selectorName) {
         const card = pickerCardRef.current
         const anchor = pickerAnchorRef.current?.getBoundingClientRect()
         if (
@@ -1252,20 +1276,22 @@ const SelectorRow = memo(function SelectorRow({
           return
         }
 
-        setPickerClosing(true)
         const from = pickerTransform(first, expanded)
         // Fade the full-width text before contracting to the real tile.
         // Never change its layout width during the transition.
         content?.animate([{ opacity: contentOpacity }, { opacity: 0 }], { duration: 60, fill: 'forwards' })
-        const animation = card.animate(
+        card.animate(
           [
             { transform: from, opacity },
-            { transform: from, opacity, offset: 0.15, easing: PICKER_EASE },
+            { transform: from, opacity, offset: 0.25, easing: PICKER_EASE },
             { transform: pickerTransform(anchor, expanded), opacity: 0 },
           ],
-          { duration: PICKER_DURATION, fill: 'forwards' }
+          { duration: PICKER_CLOSE_DURATION, fill: 'forwards' }
         )
-        animation.onfinish = () => onPickerChange(null)
+
+        // Close logically now. Base UI retains the popup for its CSS exit
+        // transition, but no modal backdrop may intercept the next tap.
+        onPickerChange(null)
       }
     }
     const trigger = (
@@ -1365,7 +1391,7 @@ const SelectorRow = memo(function SelectorRow({
     if (isMobileViewport) {
       return (
         <LazyMotion features={domAnimation}>
-          <Dialog open={isOpen} onOpenChange={onPickerOpenChange}>
+          <Dialog open={isOpen} modal={isOpen} onOpenChange={onPickerOpenChange}>
             <div className="relative isolate" ref={pickerAnchorRef}>
               <DialogTrigger render={trigger} />
               <div className="absolute right-2.5 bottom-2.5 z-10 flex items-center">
@@ -1429,14 +1455,13 @@ const SelectorRow = memo(function SelectorRow({
               overlayRender={
                 <m.div
                   aria-hidden="true"
-                  className="fixed inset-0 isolate z-40 bg-[#020817]/80"
-                  onClick={() => onPickerOpenChange(false)}
+                  className={cn('fixed inset-0 isolate z-40 bg-[#020817]/80', !isOpen && 'pointer-events-none')}
                   initial={{ opacity: 0 }}
-                  animate={{ opacity: pickerClosing ? 0 : 1 }}
-                  transition={{ duration: 0.25, ease: [0, 0, 0.2, 1] }}
+                  animate={{ opacity: isOpen ? 1 : 0 }}
+                  transition={{ duration: 0.18, ease: [0, 0, 0.2, 1] }}
                 />
               }
-              className="!fixed !inset-0 !h-[100dvh] !w-screen !max-w-none !translate-x-0 !translate-y-0 !animate-none !gap-0 !overflow-hidden !bg-transparent !p-0 !ring-0 !transition-none !duration-0"
+              className="!fixed !inset-0 !h-[100dvh] !w-screen !max-w-none !translate-x-0 !translate-y-0 !animate-none !gap-0 !overflow-hidden !bg-transparent !p-0 !ring-0 !transition-opacity data-[ending-style]:opacity-0 motion-reduce:!duration-0"
               style={{
                 position: 'fixed',
                 inset: 0,
@@ -1446,10 +1471,12 @@ const SelectorRow = memo(function SelectorRow({
                 transform: 'none',
                 display: 'block',
                 pointerEvents: 'none',
+                transitionDuration: `${PICKER_CLOSE_DURATION}ms`,
               }}
             >
               <div
                 ref={setPickerCard}
+                inert={!isOpen}
                 onClick={(event) => {
                   const target = event.target as HTMLElement
                   if (!searchOpen || target.closest('button, input, [data-picker-node]')) return
@@ -1458,7 +1485,7 @@ const SelectorRow = memo(function SelectorRow({
                 }}
                 className={cn(
                   'bg-input-background border-border text-foreground absolute inset-x-3 top-3 flex max-h-[70dvh] min-w-0 origin-top-left flex-col overflow-hidden rounded-xl border p-3 font-sans shadow-xl pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]',
-                  pickerClosing ? 'pointer-events-none' : 'pointer-events-auto'
+                  isOpen ? 'pointer-events-auto' : 'pointer-events-none'
                 )}
               >
                 <div ref={pickerContentRef} className="flex min-h-0 flex-1 flex-col gap-2.5">

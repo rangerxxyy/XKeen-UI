@@ -13,23 +13,10 @@
     <a href="./wiki/Xray-подписки.md">Подписки Xray</a>
     ·
     <a href="./wiki/FAQ.md">FAQ</a>
-    ·
-    <a href="https://github.com/zxc-rv/XKeen-UI/wiki">GitHub Wiki</a>
   </p>
 
   ![preview](preview.gif)
 </div>
-
----
-
-## 📚 Документация
-
-| Раздел | Описание |
-| --- | --- |
-| [Wiki (главная)](./wiki/Home.md) | Обзор, доступ, команды CLI, архитектуры и пути в системе |
-| [Руководство](./wiki/Guide.md) | Пошаговая настройка после установки (Xray и Mihomo) |
-| [Подписки Xray](./wiki/Xray-подписки.md) | Добавление, фильтрация, автообновление и решение проблем |
-| [FAQ](./wiki/FAQ.md) | Частые вопросы: ручная установка, подписки, Clash API, сброс пароля |
 
 ---
 

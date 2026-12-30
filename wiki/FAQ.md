@@ -103,36 +103,7 @@ xkeen-ui reset-password
 ---
 
 <details>
-<summary><b>Q6: Как обновить панель до последней стабильной или бета-версии?</b></summary>
-
-Запустите установочный скрипт повторно и выберите пункт **Обновить**:
-
-- **Стабильная:** `curl -sSL https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh`
-- **Бета (pre-release):** `curl -sSL https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh -s -- --force-prerelease`
-
-Ваши настройки (`/opt/etc/xkeen/xkeen-ui.json`) и бэкапы сохраняются.
-
-</details>
-
----
-
-<details>
-<summary><b>Q7: Где Mihomo хранит кэш подписки (`proxy-providers`), если не указать `path`?</b></summary>
-
-Если поле `path` в `proxy-providers` не задано, Mihomo автоматически вычисляет **MD5-хеш от `url`** и сохраняет файл **без расширения `.yaml`** по пути:
-
-```text
-/opt/etc/mihomo/proxies/<md5(url)>
-```
-
-Проверить содержимое можно прямо через SSH (`ls -la /opt/etc/mihomo/proxies/`) или через инспектор провайдеров в панели.
-
-</details>
-
----
-
-<details>
-<summary><b>Q8: Где смотреть логи панели и резервные копии?</b></summary>
+<summary><b>Q6: Где смотреть логи панели и резервные копии?</b></summary>
 
 | Что | Путь |
 | --- | --- |

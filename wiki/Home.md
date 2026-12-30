@@ -1,24 +1,46 @@
 # XKeen UI
 
-Ультра-лёгкая и быстрая панель управления для [XKeen](https://github.com/jameszeroX/XKeen) — обёртки Xray-core / Mihomo (Clash Meta) для роутеров Keenetic. Один самодостаточный бинарь, минимум зависимостей, LAN-доступ через браузер.
+Лёгкая и быстрая веб-панель управления для [XKeen](https://github.com/jameszeroX/XKeen) — обёртки над **Xray-core** и **Mihomo (Clash Meta)** для роутеров Keenetic / Netcraze. Один самодостаточный бинарник, минимум зависимостей, управление через браузер.
 
 ![preview](https://github.com/zxc-rv/XKeen-UI/blob/main/preview.gif?raw=true)
 
+## Содержание
+
+- [Навигация по разделам](#навигация-по-разделам)
+- [Установка](#установка)
+- [Первый вход и авторизация](#первый-вход-и-авторизация)
+- [Возможности](#возможности)
+- [Поддерживаемые архитектуры](#поддерживаемые-архитектуры)
+- [Команды и опции CLI](#команды-и-опции-cli)
+- [Пути в системе](#пути-в-системе)
+
+## Навигация по разделам
+
+- **[Руководство](Guide.md)** — пошаговая настройка после установки (Xray и Mihomo)
+- **[Подписки Xray](Xray-подписки.md)** — добавление, фильтры, автообновление и устранение ошибок
+- **[FAQ](FAQ.md)** — ответы на частые вопросы
+- [Outbound Generator (web)](https://zxc-rv.github.io/XKeen-UI/Outbound_Generator/)
+- [Релизы](https://github.com/zxc-rv/XKeen-UI/releases) · [Issues](https://github.com/zxc-rv/XKeen-UI/issues)
+
+---
+
 ## Установка
 
-Стабильная версия:
+**Стабильная версия:**
 
 ```sh
-curl https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh
+curl -sSL https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh
 ```
 
-Бета:
+**Бета (pre-release):**
 
 ```sh
-curl https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh -s -- beta
+curl -sSL https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh -s -- --force-prerelease
 ```
 
-Скрипт интерактивный, предлагает меню:
+*(Также поддерживается `--allow-prerelease`, если нужно учитывать бета-релизы наравне со стабильными.)*
+
+Скрипт интерактивный и предлагает меню:
 
 1. Установить / переустановить
 2. Обновить
@@ -26,66 +48,75 @@ curl https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh | sh -s -- 
 
 Архитектура определяется автоматически (`uname -m`, `/proc/cpuinfo`, `lscpu`).
 
-## Доступ
+---
 
-После установки панель доступна по адресу `http://<router-ip>:1000`. Порт по умолчанию — **1000**, меняется в init-скрипте `/opt/etc/init.d/S99xkeen-ui` через `ARGS="-p <PORT>"`.
+## Первый вход и авторизация
 
-Авторизация **по умолчанию выключена** — после установки панель открывается без пароля. Чтобы включить:
+После установки панель доступна по адресу `http://<router-ip>:1000`. Порт по умолчанию — **`1000`**, меняется в `/opt/etc/init.d/S99xkeen-ui` через `ARGS="-p <PORT>"`.
 
-1. Открыть `Настройки` → переключатель `Авторизация`.
-2. После включения панель предложит экран установки пароля.
+> [!WARNING]
+> Авторизация **по умолчанию выключена** — сразу после установки панель открывается без пароля. Рекомендуется сразу её включить.
 
-Хеширование — Argon2. Защита от перебора: 5 неуспешных попыток → блокировка на 60 секунд. Сброс пароля из CLI: `xkeen-ui --reset-password`.
+1. Откройте **Настройки** → включите переключатель **Авторизация**.
+2. Панель предложит задать пароль.
+
+Хеширование пароля — **Argon2**. Защита от перебора: 5 неудачных попыток → блокировка на 60 секунд. Сброс пароля из консоли:
+
+```sh
+xkeen-ui reset-password
+```
+
+---
 
 ## Возможности
 
-- Мониторинг и управление сервисом XKeen (start / stop / restart / status)
-- Редактор конфигов с подсветкой, валидацией и форматированием (CodeMirror 6)
-- Просмотр логов в реальном времени: авто-обновление, фильтрация, выбор таймзоны
-- Переключение, установка и обновление ядер Xray и Mihomo (Clash Meta)
-- Генератор outbound из подписочных ссылок (доступен также автономно: [Outbound Generator](https://zxc-rv.github.io/XKeen-UI/Outbound_Generator/))
-- Сканер DAT-файлов (geoip / geosite) — ruleset inspector
+- Мониторинг и управление сервисом XKeen (`start` / `stop` / `restart` / `status`)
+- Редактор конфигов с подсветкой, валидацией, шаблонами и форматированием (CodeMirror 6)
+- Просмотр логов в реальном времени: автообновление, фильтрация, выбор часового пояса
+- Переключение, установка и обновление ядер **Xray** и **Mihomo**
+- Генератор outbound из ссылок подписок (доступен также автономно: [Outbound Generator](https://zxc-rv.github.io/XKeen-UI/Outbound_Generator/))
+- Сканер `.dat` и `.mrs` файлов (`geoip` / `geosite` / ruleset inspector)
 - Полная реализация Clash API для Mihomo (HTTP + WebSocket, через TCP и Unix-сокет)
-- Резервное копирование и восстановление конфигов
+- Резервное копирование и восстановление конфигураций
+
+---
 
 ## Поддерживаемые архитектуры
 
-| Бинарь | Rust target | Применение |
-|---|---|---|
-| `xkeen-ui-arm64-v8a` | `aarch64-unknown-linux-musl` | Keenetic ARM64 |
+| Бинарник | Rust target | Применение |
+| --- | --- | --- |
+| `xkeen-ui-arm64-v8a` | `aarch64-unknown-linux-musl` | Keenetic / Netcraze ARM64 |
 | `xkeen-ui-mips32` | `mips-unknown-linux-musl` | Keenetic MIPS |
 | `xkeen-ui-mips32le` | `mipsel-unknown-linux-musl` | Keenetic MIPSEL |
 
+---
+
+## Команды и опции CLI
+
 | Команда | Описание |
-|----------|----------|
-| `create-init` | Создать init-скрипт |
-| `start` | Запустить сервис (требуется init-скрипт) |
-| `stop` | Остановить сервис (требуется init-скрипт) |
-| `restart` | Перезапустить сервис (требуется init-скрипт) |
-| `status` | Показать статус сервиса (требуется init-скрипт) |
-| `reset-password` | Сбросить пароль и перезапустить сервис (требуется init-скрипт) |
+| --- | --- |
+| `create-init` | Создать init-скрипт `/opt/etc/init.d/S99xkeen-ui` |
+| `start` | Запустить сервис |
+| `stop` | Остановить сервис |
+| `restart` | Перезапустить сервис |
+| `status` | Показать статус сервиса |
+| `reset-password` | Сбросить пароль и перезапустить сервис |
 | `setup` | Запустить установочный скрипт |
 
 | Опция | Описание |
-|--------|----------|
-| `-p, --port <PORT>` | Запуск сервиса с указанием порта (по умолчанию: `1000`) |
-| `-d, --debug` | Режим отладки |
-| `-h, --help` | Показать список доступных команд|
+| --- | --- |
+| `-p, --port <PORT>` | Порт веб-панели (по умолчанию `1000`) |
+| `-d, --debug` | Включить режим отладки |
+| `-h, --help` | Показать справку |
+
+---
 
 ## Пути в системе
 
 | Путь | Назначение |
-|---|---|
-| `/opt/sbin/xkeen-ui` | бинарь |
-| `/opt/etc/init.d/S99xkeen-ui` | init-скрипт |
-| `/opt/etc/xkeen/xkeen-ui.json` | конфиг панели |
-| `/opt/backups` | бэкапы конфигураций |
-
-## Ссылки
-
-- [Руководство](Guide) — пошаговая настройка _(в разработке)_
-- [Подписки Xray](Xray-подписки) — добавление, автообновление и настройка подписок
-- [FAQ](FAQ) — Часто задаваемые вопросы
-- [Outbound Generator (web)](https://zxc-rv.github.io/XKeen-UI/Outbound_Generator/)
-- [Релизы](https://github.com/zxc-rv/XKeen-UI/releases)
-- [Issues](https://github.com/zxc-rv/XKeen-UI/issues)
+| --- | --- |
+| `/opt/sbin/xkeen-ui` | Бинарный файл панели |
+| `/opt/etc/init.d/S99xkeen-ui` | Init-скрипт (порт и аргументы запуска) |
+| `/opt/etc/xkeen/xkeen-ui.json` | Конфигурация панели |
+| `/opt/var/log/xkeen-ui.log` | Журнал работы панели |
+| `/opt/backups` | Бэкапы конфигураций |

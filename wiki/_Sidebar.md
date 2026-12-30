@@ -1,9 +1,9 @@
 ### XKeen UI
 
-- [Главная](Home)
-- [Руководство](Guide)
-- [Подписки Xray](Xray-подписки)
-- [FAQ](FAQ)
+- [Главная](Home.md)
+- [Руководство](Guide.md)
+- [Подписки Xray](Xray-подписки.md)
+- [FAQ](FAQ.md)
 
 ---
 
